@@ -67,6 +67,8 @@ function createApp(initial = day(1, [task('existing', '已经安排的任务')])
     renderDay();
     globalThis.fixtureApp = {
       startLoad: () => load(),
+      save: () => flushAutosave(),
+      queueRefresh: (revision) => queueCloudRefresh(revision),
       addTask: (task) => { state.assignments.push(task); changed(); },
       toggleSubject: (id) => { toggleSubject(id); renderDay(); },
       snapshot: () => JSON.stringify(state)
@@ -85,6 +87,23 @@ function settleLoad(requests, offset, snapshot) {
   assert.equal(requests[offset].url, '/api/day');
   requests[offset].resolve({ library: fixtureLibrary, state: snapshot });
 }
+
+test('an external update arriving during autosave is queued and refreshed when saving finishes', async () => {
+  const f = createApp();
+  f.app.addTask(task('local','本机新任务'));
+  const saving = f.app.save();
+  f.app.queueRefresh(3);
+  assert.equal(f.requests.length,1);
+  assert.equal(f.requests[0].url,'/api/state');
+  f.requests[0].resolve(day(2,[task('existing','已经安排的任务'),task('local','本机新任务')]));
+  await saving;
+  assert.equal(f.requests[1].url,'/api/day');
+  settleLoad(f.requests,1,day(3,[task('latest','其他窗口新记录')]));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(f.snapshot().revision,3);
+  assert.match(f.table(),/其他窗口新记录/);
+});
 
 test('a delayed successful refresh cannot discard a task selected while it was loading', async () => {
   const fixture = createApp();

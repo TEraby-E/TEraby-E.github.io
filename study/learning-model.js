@@ -69,6 +69,27 @@
       return [...notes];
     }
 
+    taskNotes(task, chapter = null, { inherit = true } = {}) {
+      const notes = new Map();
+      const presentation = new TaskPresentation(task, this.sectionFor(task));
+      const append = values => {
+        for (const value of Array.isArray(values) ? values : [values]) {
+          if (typeof value !== 'string') continue;
+          for (const line of learningText(splitRemark(value).text).split('\n')) {
+            const text = line.trim();
+            const key = text.replace(/\s+/g, ' ');
+            if (text && text !== cleanText(task.title) && !presentation.detail.includes(text) && !notes.has(key)) notes.set(key, text);
+          }
+        }
+      };
+      append(task.remarks);
+      if (inherit) {
+        append(chapter?.remarks);
+        append(this.sectionFor(task)?.remarks);
+      }
+      return [...notes.values()];
+    }
+
     resolvePhase(preferred, isCompleted = () => false, selectedIds = []) {
       const phases = this.phases;
       if (preferred === '' || phases.includes(preferred)) return preferred;

@@ -144,14 +144,26 @@
       auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
     });
     const storageKey = `study-account:${url.host}`;
+    const readCachedUser = () => {
+      try {
+        const cached = JSON.parse(root.localStorage.getItem(storageKey));
+        return cached && typeof cached.id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(cached.id)
+          ? { id: cached.id, email: typeof cached.email === 'string' ? cached.email : '' } : null;
+      } catch { return null; }
+    };
+    const cacheUser = user => {
+      try {
+        if (user) root.localStorage.setItem(storageKey, JSON.stringify({ id: user.id, email: user.email }));
+        else root.localStorage.removeItem(storageKey);
+      } catch { /* The authenticated session works even when optional browser storage is blocked. */ }
+    };
     const { data, error } = await client.auth.getSession();
     let user = data.session?.user || null;
     if (error) {
       if (error.name !== 'AuthRetryableFetchError') throw new Error('暂时无法读取登录状态，请重试。');
-      user = JSON.parse(root.localStorage.getItem(storageKey));
+      user = readCachedUser();
       if (!user) throw new Error('首次登录需要联网。');
-    } else if (user) root.localStorage.setItem(storageKey, JSON.stringify({ id: user.id, email: user.email }));
-    else root.localStorage.removeItem(storageKey);
+    } else cacheUser(user);
     const local = root.StudyStore;
     const report = (message) => root.dispatchEvent(new CustomEvent('study-cloud-status', { detail: message }));
     const account = user ? cachedAccount(local, createJournal(client, user.id, local.helpers.initialRecord, local.StoreError), `:account:${url.host}:${user.id}`, report) : null;
@@ -189,7 +201,7 @@
       onAccountChange(callback) {
         client.auth.onAuthStateChange((event, session) => {
           if (event === 'INITIAL_SESSION' && error && !session) return;
-          if (event === 'SIGNED_OUT') root.localStorage.removeItem(storageKey);
+          if (event === 'SIGNED_OUT') cacheUser(null);
           if ((session?.user?.id || null) !== (user?.id || null)) root.setTimeout(callback, 0);
         });
       },

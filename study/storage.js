@@ -1127,9 +1127,14 @@
             const task = index.get(id)?.task;
             if (!task) throw new StoreError('找不到要设置类别的计划任务。');
             next.task_modes = { ...record.task_modes };
-            delete next.task_modes[id];
+            const mode = task.task_mode || 'single-day';
+            const ids = new Set(index.groups.get(task.estimate_group || id) || [id]);
+            for (const relatedId of ids) {
+              delete next.task_modes[relatedId];
+              index.get(relatedId).task.task_mode = mode;
+            }
             next.current = { ...record.current, assignments: record.current.assignments.map(assignment =>
-              assignment.task_id === id ? { ...assignment, task_mode: task.task_mode || 'single-day' } : assignment) };
+              ids.has(assignment.task_id) ? { ...assignment, task_mode: mode } : assignment) };
           }
           return { record: next, result: stateOf(next) };
         });

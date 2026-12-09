@@ -279,7 +279,10 @@
     }
     try {
       draft.entries.forEach((entry, index) => {
-        if (entry.multi && !entry.statusOnly) window.StudyModels.appendSegment(entry.rows[0], values.find(value => value.index === index).minutes);
+        if (entry.multi && !entry.statusOnly) {
+          const minutes = values.find(value => value.index === index).minutes;
+          entry.rows.forEach(row => window.StudyModels.appendSegment(row, minutes));
+        }
       });
     } catch (error) { $('completion-error').textContent = error.message; $('completion-error').hidden = false; return; }
     draft.entries.forEach((entry, index) => {
@@ -418,7 +421,9 @@
 
     undoCheckin() {
       const index = currentIndex();
+      const reopen = this.mode === 'multi-day' && this.completed;
       this.taskIds.forEach((id) => { const task = index.byId.get(id); if (task) { task.done = false; task.actual_minutes = null; if (task.checkin_segments) task.checkin_segments = []; } });
+      if (reopen) this.setCompleted(false);
     }
 
     undoLastCheckin() {
@@ -504,6 +509,12 @@
       return this.cachedPresentation = new window.StudyModels.TaskPresentation({ ...this.task, ...this.learningInfo, remarks }, null, { showLearningInfo: this.subject?.supportsLearningInfo || undefined });
     }
 
+    get notes() {
+      if (!this.subject?.supportsLearningInfo) return this.presentation.remarks ? [this.presentation.remarks] : [];
+      const chapter = catalogue().chapters.get(this.task.chapter_id) || catalogue().tasks.get(this.id)?.chapter;
+      return this.subject.taskNotes({ ...this.task, remarks: this.presentation.remarks }, chapter, { inherit: this.variant !== 'history' });
+    }
+
     status() {
       const tags = [this.mode === 'multi-day' ? '<span class="card-status is-multi">持续学习</span>' : '<span class="card-status">待学习</span>'];
       if (this.completed) tags.push('<span class="card-status is-done">已完成</span>');
@@ -527,8 +538,8 @@
       const detail = detailText ? `<p class="card-detail">${escape(detailText)}</p>` : '';
       const metadata = presentation.metadata.filter(([label]) => !this.options.grouped || label === '任务量').map(([label, value]) => `${label}：${value}`);
       const tags = metadata.length ? `<div class="card-metadata">${metadata.map((text) => `<span>${escape(text)}</span>`).join('')}</div>` : '';
-      const remarks = this.options.grouped && !this.options.showGroupedNotes ? '' : presentation.remarks;
-      const notes = remarks ? `<details class="card-notes" open><summary>学习备注${icon('chevron')}</summary><p>${escape(remarks)}</p></details>` : '';
+      const remarks = this.options.grouped && !this.options.showGroupedNotes && !this.subject?.supportsLearningInfo ? [] : this.notes;
+      const notes = remarks.length ? `<details class="card-notes" open><summary>学习备注${icon('chevron')}</summary>${remarks.map(note => `<p>${escape(note)}</p>`).join('')}</details>` : '';
       return detail || tags || notes ? `<div class="card-content">${detail}${tags}${notes}</div>` : '';
     }
 
@@ -755,11 +766,6 @@
     return `<details class="${plan ? 'plan-chapter-notes' : 'study-chapter-notes'}" data-notes-key="${escape(key)}" ${closed ? '' : 'open'}><summary>学习备注${icon('chevron')}</summary>${notes.map(note => `<p>${escape(note)}</p>`).join('')}</details>`;
   }
 
-  function dailyLearningNotesMarkup(notes) {
-    if (!notes.length) return '';
-    return `<div class="daily-learning-notes">${notes.map(note => `<p>${escape(note)}</p>`).join('')}</div>`;
-  }
-
   function rememberChapterNotes(event, closedNotes) {
     const notes = event.target.closest('details[data-notes-key] > summary')?.parentElement;
     if (!notes) return false;
@@ -816,17 +822,13 @@
           if (!sectionGroups.has(sectionName)) sectionGroups.set(sectionName, []);
           sectionGroups.get(sectionName).push(task);
         }
-        const chapterNotes = chapterNotesMarkup(this.subject.chapterNotes({ ...chapter, tasks: [] }), chapterKey, { closed: !exporting && closedDailyNotes.has(chapterKey) });
+        const chapterNotes = this.subject.supportsLearningInfo ? '' : chapterNotesMarkup(this.subject.chapterNotes({ ...chapter, tasks: [] }), chapterKey, { closed: !exporting && closedDailyNotes.has(chapterKey) });
         const sections = [...sectionGroups].map(([sectionName, sectionTasks]) => {
           const sectionKey = studyPhaseKey(this.subject.id, `${chapter.id || chapter.title}::${sectionName || '未分小节'}`);
-          const taskNotes = new Set(sectionTasks.map(task => new DailyTaskCardView(task).presentation.remarks.trim().replace(/\s+/g, ' ')).filter(Boolean));
-          const sectionNotes = this.subject.chapterNotes({ ...chapter, remarks: '', tasks: sectionTasks.map(task => ({ ...task, remarks: '' })) })
-            .filter(note => !taskNotes.has(note.trim().replace(/\s+/g, ' ')));
-          const notes = dailyLearningNotesMarkup(sectionNotes);
           const cards = taskCardsMarkup(sectionTasks, DailyTaskCardView, true, true);
-          if (!sectionName) return `${notes}${cards}`;
+          if (!sectionName) return cards;
           const sectionOpen = exporting || !closedDailySections.has(sectionKey);
-          return `<details class="daily-subsection-group" data-daily-subsection-key="${escape(sectionKey)}" ${sectionOpen ? 'open' : ''}><summary class="daily-subsection-summary"><span>${escape(sectionName)}</span>${icon('chevron')}</summary>${notes}${cards}</details>`;
+          return `<details class="daily-subsection-group" data-daily-subsection-key="${escape(sectionKey)}" ${sectionOpen ? 'open' : ''}><summary class="daily-subsection-summary"><span>${escape(sectionName)}</span>${icon('chevron')}</summary>${cards}</details>`;
         }).join('');
         const chapterOpen = exporting || !closedDailyChapters.has(chapterKey);
         return `<details class="daily-chapter-group" data-daily-chapter-key="${escape(chapterKey)}" ${chapterOpen ? 'open' : ''}><summary class="daily-chapter-summary"><span>${escape(chapter.title)}</span>${icon('chevron')}</summary>${chapterNotes}${sections}</details>`;
@@ -1038,18 +1040,32 @@
   async function recoverConflict() {
     const { library: freshLibrary, state: freshState } = await api('/api/day');
     const fresh = normaliseState(freshState);
+    let backedUp = false;
+    if (dirty) {
+      // Preserve unsaved work before replacing it with the other window's record.
+      // Keep the local definitions and any new remote tasks so both sets of snapshots stay restorable.
+      const backup = await recordStore().exportBackup();
+      backup.plan_library = window.StudyStore.plan.merge(planCatalogue, backup.plan_library);
+      backup.plan_customized = true;
+      backup.current = { date: state.date, assignments: cloneAssignments() };
+      backup.archives = backup.archives.filter(day => day.date !== state.date);
+      for (const key of ['library_completed_ids', 'library_reopened_ids', 'task_modes', 'subject_phases']) backup[key] = structuredClone(state[key]);
+      downloadBackup(backup, `未保存修改_${state.date}_${Date.now()}.json`);
+      backedUp = true;
+    }
     applyCatalogue(freshLibrary);
     state = fresh;
     dirty = false;
     changeVersion += 1;
     closeDialog('library-dialog');
     closeDialog('completion-dialog');
+    subjectDraft = null;
     completionDraft = null;
     renderDay();
     if ($('plan-dialog').open) renderPlans();
     setStatus('saved', '已同步最新记录');
-    showError('另一个窗口或设备更新了学习记录。页面已载入最新内容，请重新操作。');
-    showToast('已载入最新记录，请重新操作。');
+    showError(`另一个窗口或设备更新了学习记录。${backedUp ? '未保存修改的备份已开始下载，请保留备份文件。' : ''}页面已载入最新内容，请重新操作。`);
+    showToast(backedUp ? '未保存修改已开始下载备份，已载入最新记录。' : '已载入最新记录，请重新操作。');
   }
 
   async function flushAutosave() {
@@ -1078,7 +1094,11 @@
         if (!dirty) setStatus('saved', '已自动保存');
       } catch (error) {
         if (error.status === 409) {
-          await recoverConflict();
+          try { await recoverConflict(); }
+          catch (recoveryError) {
+            setStatus('error', '尚未保存');
+            showError(`同步冲突，未保存修改仍保留在页面中：${recoveryError.message}`, () => flushAutosave());
+          }
         } else {
           setStatus('error', '尚未保存');
           showError(`自动保存未完成：${error.message}`, () => flushAutosave());
@@ -1205,7 +1225,7 @@
     const expanded = previousGroup?.dataset.completedGroup === groupKey && previousGroup.open;
     const today = new Map(subjectAssignments(subjectDraft.subject.id).map((task) => [task.task_id, task]));
     const taskCards = (entries) => `<div class="library-tasks">${entries.map((task) => new LibraryTaskCardView(task, { compact: true, grouped: true, assignment: today.get(task.id), selected: subjectDraft.selected.has(task.id) }).render()).join('')}</div>`;
-    const notes = chapterNotesMarkup(subjectDraft.subject.chapterNotes(chapter), chapter.id, { closed: subjectDraft.closedNotes?.has(chapter.id) });
+    const notes = subjectDraft.subject.supportsLearningInfo ? '' : chapterNotesMarkup(subjectDraft.subject.chapterNotes(chapter), chapter.id, { closed: subjectDraft.closedNotes?.has(chapter.id) });
     CardMotion.update($('chapter-content'), `<div class="chapter-heading"><div><h3>${escape(chapter.title)}</h3></div>${pending.length ? `<button class="text-button" id="toggle-chapter" type="button">${allChosen ? '取消未完成全选' : '全选未完成'}</button>` : ''}</div>${notes}${visible.renderGroups((nodes) => taskCards(nodes.map((node) => node.data)), { key: groupKey, open: expanded })}`);
   }
 
@@ -1237,10 +1257,17 @@
     const replacement = [];
     subjectDraft.subject.chapters.forEach((chapter) => chapter.tasks.forEach((task) => {
       if (subjectDraft.selected.has(task.id)) {
-        replacement.push({ ...(existing.get(task.id) || { task_id: task.id, subject_id: id, chapter_id: chapter.id, title: task.title, detail: task.detail || '', done: false }), subject_name: subjectDraft.subject.name, chapter_title: chapter.title, task_mode: taskMode(task), estimate_group: task.estimate_group || null });
+        const notes = subjectDraft.subject.supportsLearningInfo ? subjectDraft.subject.taskNotes(task, chapter).join('\n') : task.remarks || '';
+        replacement.push({ ...task, ...subjectDraft.subject.learningInfo(task), remarks: notes, ...(existing.get(task.id) || { task_id: task.id, subject_id: id, chapter_id: chapter.id, done: false }), subject_name: subjectDraft.subject.name, chapter_title: chapter.title, task_mode: taskMode(task), estimate_group: task.estimate_group || null });
       }
     }));
-    state.assignments = state.assignments.filter((assignment) => assignment.subject_id !== id).concat(replacement, preserved);
+    const assignments = state.assignments.filter((assignment) => assignment.subject_id !== id).concat(replacement, preserved);
+    const limit = Math.max(window.StudyStore.MAX_TASKS, state.assignments.length);
+    if (assignments.length > limit) {
+      showToast(`今日最多安排 ${limit} 项任务，请取消部分选择后再加入。`, null, 6500);
+      return;
+    }
+    state.assignments = assignments;
     const focused = replacement.find(task => task.chapter_id === subjectDraft.chapterId && !existing.has(task.task_id));
     if (focused) {
       expandedSubjects.add(id);
@@ -1463,14 +1490,17 @@
     const title = escape(chapter.title);
     const disabled = locked ? 'disabled' : '';
     const rename = chapter.id.startsWith('custom-chapter-') ? `<button type="button" class="text-button" data-board-action="rename-chapter" aria-label="重命名${title}" ${disabled}>重命名</button>` : '';
-    const notes = subject.chapterNotes(chapter);
-    const notesMarkup = chapterNotesMarkup(notes, chapter.id, { plan: true, closed: planClosedNotes.has(chapter.id) });
+    const notesMarkup = subject.supportsLearningInfo ? '' : chapterNotesMarkup(subject.chapterNotes(chapter), chapter.id, { plan: true, closed: planClosedNotes.has(chapter.id) });
     const cards = tasks.map(task => {
       const added = planned.has(task.task_id);
+      const key = `plan-task:${task.task_id}`;
+      const notes = subject.supportsLearningInfo ? subject.taskNotes(task, chapter) : [];
+      const taskNotes = notes.length ? `<details class="card-notes" data-notes-key="${escape(key)}" ${planClosedNotes.has(key) ? '' : 'open'}><summary>学习备注${icon('chevron')}</summary>${notes.map(note => `<p>${escape(note)}</p>`).join('')}</details>` : '';
       return `<article class="plan-card ${planEditing === task.task_id ? 'is-editing' : ''}" data-plan-task="${escape(task.task_id)}" draggable="${!locked}">
-        <button type="button" class="plan-card-title" data-plan-action="edit">${escape(task.title)}</button>
+        <button type="button" class="plan-card-title" data-plan-action="edit" ${disabled}>${escape(task.title)}</button>
         ${task.detail ? `<p class="plan-card-detail">${escape(task.detail)}</p>` : ''}
-        <div class="plan-actions"><button class="text-button" type="button" data-plan-action="add" ${added ? 'disabled' : ''}>${added ? '已在今日清单' : '加入今天'}</button><button class="text-button" type="button" data-plan-action="edit">编辑</button><button class="text-button" type="button" data-plan-action="remove">删除</button></div>
+        ${taskNotes}
+        <div class="plan-actions"><button class="text-button" type="button" data-plan-action="add" ${locked || added ? 'disabled' : ''}>${added ? '已在今日清单' : '加入今天'}</button><button class="text-button" type="button" data-plan-action="edit" ${disabled}>编辑</button><button class="text-button" type="button" data-plan-action="remove" ${disabled}>删除</button></div>
       </article>`;
     }).join('');
     return `<section class="plan-chapter-group" data-board-chapter-id="${escape(chapter.id)}">
@@ -2231,6 +2261,7 @@
       return;
     }
     if (rememberChapterNotes(event, planClosedNotes)) return;
+    if (!$('plan-editor-panel').hidden) return;
     const columnButton = event.target.closest('[data-board-action]');
     if (columnButton) {
       const subjectId = columnButton.closest('[data-board-subject]').dataset.boardSubject;
@@ -2274,7 +2305,9 @@
     } else if (action === 'add' && !state.assignments.some(item => item.task_id === task.task_id)) {
       if (state.assignments.length >= window.StudyStore.MAX_TASKS) { planError(new Error('今日任务已达上限。')); return; }
       const subject = catalogue().subjects.get(task.subject_id);
-      state.assignments = [...state.assignments, { ...task, subject_name: subject.name, task_mode: taskMode(task), done: false }];
+      const chapter = catalogue().chapters.get(task.chapter_id);
+      const remarks = subject.supportsLearningInfo ? subject.taskNotes(task, chapter).join('\n') : task.remarks || '';
+      state.assignments = [...state.assignments, { ...task, ...subject.learningInfo(task), remarks, subject_name: subject.name, task_mode: taskMode(task), done: false }];
       expandedSubjects.add(task.subject_id);
       expandedDailyPhases.add(studyPhaseKey(subject.id, assignedChapter(subject, task)?.phase || ''));
       changed();
@@ -2369,8 +2402,8 @@
     try { await window.StudyImage.clearDirectory(); await updateDirectoryInfo(); showToast('已恢复普通下载。'); }
     catch (error) { showToast(error.message, null, 7000); }
   });
-  window.addEventListener('study-store-changed', () => {
-    if (!dirty && !savePromise && !actionBusy) load();
+  window.addEventListener('study-store-changed', event => {
+    queueCloudRefresh(event.detail?.revision);
   });
   $('cloud-button').addEventListener('click', () => {
     if (actionBusy) return;

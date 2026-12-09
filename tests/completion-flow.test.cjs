@@ -55,6 +55,8 @@ function fixture({ multi = true, actual = null, shared = false, withoutSnapshotE
       open: mode => openCompletion(['ds-fixture'], mode), save: () => saveCompletion(),
       snapshot: () => JSON.stringify(state), completed: () => new LearningTask(state.assignments[0]).completed,
       undoLast: () => {new LearningTask(state.assignments[0]).undoLastCheckin(); changeVersion++;},
+      undoAll: () => undoCompletion([state.assignments[0]]),
+      sharedOverflow: () => Object.assign(state.assignments[1], {done:true,actual_minutes:525600,checkin_segments:[525600]}),
       markSingle: () => new LearningTask(state.assignments[0]).setCompleted(true)
     };
   })();`, context);
@@ -89,6 +91,28 @@ test('shared multi-day copies record one session without multiplying time', asyn
   const tasks = f.snapshot().assignments;
   for (const task of tasks) { assert.equal(task.actual_minutes, 15); assert.deepEqual(task.checkin_segments, [15]); }
   assert.equal(time.summarizeActual(tasks).actualMinutes, 15);
+});
+
+test('undoing a finished multi-day check-in reopens the task instead of keeping it uncheckable', async () => {
+  const f = fixture();
+  f.flow.open('segment'); f.minutes(15); f.finish(true); await f.flow.save();
+  assert.equal(f.flow.completed(),true);
+  f.flow.undoAll();
+  assert.equal(f.flow.completed(),false);
+  assert.equal(f.snapshot().assignments[0].done,false);
+  f.flow.open('segment');
+  f.minutes(5); await f.flow.save();
+  assert.equal(f.snapshot().assignments[0].actual_minutes,5);
+});
+
+test('shared multi-day overflow is validated across every copy before any check-in is changed', async () => {
+  const f = fixture({shared:true,actual:12});
+  f.flow.sharedOverflow();
+  const before = f.snapshot();
+  f.flow.open('segment'); f.minutes(1); await f.flow.save();
+  assert.deepEqual(f.snapshot(),before);
+  assert.match(f.element('completion-error').textContent,/累计用时/);
+  assert.equal(f.element('completion-dialog').open,true);
 });
 
 test('single-day completion has no finish switch and manual finish cannot skip a single-day task', async () => {

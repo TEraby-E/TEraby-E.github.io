@@ -40,6 +40,31 @@ test('the downloadable default plan matches the built-in catalogue and its metad
   assert.deepEqual(storage.plan.unpack(storage.plan.pack(catalogue)), library);
 });
 
+test('editing a shared task mode updates every active copy and preserves archived modes', async () => {
+  const index = storage.helpers.libraryIndex(library);
+  const ids = [...index.groups.values()].find(ids => ids.length > 1);
+  assert.ok(ids, 'the catalogue must contain shared work');
+  const initial = storage.helpers.saveRecord(storage.helpers.initialRecord('2026-11-07'), {
+    date:'2026-11-07',revision:1,
+    assignments:ids.map(task_id=>({task_id,task_mode:'multi-day',done:true,actual_minutes:7})),
+    task_modes:Object.fromEntries(ids.map(id=>[id,'multi-day'])),
+  },index);
+  initial.plan_library = structuredClone(library);
+  initial.plan_customized = true;
+  initial.archives = [{date:'2026-11-06',assignments:structuredClone(initial.current.assignments)}];
+  const f = fixture(initial);
+  const current = await f.store.request('/api/state');
+  const entry = storage.plan.entries(library).find(task=>task.task_id===ids[0]);
+  const catalogue = storage.plan.update(library,{...entry,task_mode:'single-day'});
+  const saved = await f.store.request('/api/plan', {method:'PUT',body:JSON.stringify({date:current.date,revision:current.revision,catalogue,mode_task_id:ids[0]})});
+  for (const id of ids) {
+    assert.equal(saved.assignments.find(task=>task.task_id===id).task_mode,'single-day');
+    assert.equal(saved.task_modes[id],undefined);
+    assert.equal(storage.plan.entries(f.record().plan_library).find(task=>task.task_id===id).task_mode,'single-day');
+    assert.equal(f.record().archives[0].assignments.find(task=>task.task_id===id).task_mode,'multi-day');
+  }
+});
+
 test('a saved plan works for reading, saving and opening history without fetching the built-in catalogue', async () => {
   const initial = storage.helpers.initialRecord('2026-11-07');
   const index = storage.helpers.libraryIndex(library);
