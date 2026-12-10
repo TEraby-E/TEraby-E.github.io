@@ -33,16 +33,18 @@
   let completionDraft = null;
   let planEditing = null;
   let chapterDraft = null;
-  let phaseSubjectId = null;
+  let chapterSubjectId = null;
+  let sectionDraft = null;
+  let subjectEditing = null;
   let planDeleteDraft = null;
   let backupRestoreDraft = null;
   let planCatalogue = null;
   let planOptionsSource = null;
   const planPages = new Map();
-  const planPhaseFilters = new Map();
+  const planChapterFilters = new Map();
   const planFoldState = new Map();
-  const planClosedNotes = new Set();
-  const phaseSummaries = new WeakMap();
+  const planSectionFolds = new Map();
+  const planOpenNotes = new Set();
   const PLAN_PAGE_SIZE = 12;
   const PLAN_EDITOR_FORMS = ['plan-form', 'plan-chapter-form', 'plan-phase-form', 'plan-subject-form'];
   let planEditBaseline = null;
@@ -54,10 +56,9 @@
   let accountReloading = false;
   const dialogOpeners = new Map();
   const expandedSubjects = new Set();
-  const expandedDailyPhases = new Set();
-  const closedDailyChapters = new Set();
-  const closedDailySections = new Set();
-  const closedDailyNotes = new Set();
+  const expandedDailyChapters = new Set();
+  const expandedDailySections = new Set();
+  const openDailyNotes = new Set();
   const studyPhaseKey = (subjectId, phase) => JSON.stringify([subjectId, phase]);
   const recordStore = () => cloudAccount?.store || window.StudyStore;
 
@@ -536,10 +537,10 @@
       const presentation = this.presentation;
       const detailText = presentation.detail;
       const detail = detailText ? `<p class="card-detail">${escape(detailText)}</p>` : '';
-      const metadata = presentation.metadata.filter(([label]) => !this.options.grouped || label === '任务量').map(([label, value]) => `${label}：${value}`);
-      const tags = metadata.length ? `<div class="card-metadata">${metadata.map((text) => `<span>${escape(text)}</span>`).join('')}</div>` : '';
+      const metadata = presentation.metadata.filter(([label]) => label === '任务类型' || label === '任务量').map(([label, value]) => `${label}：${value}`);
+      const tags = learningTagsMarkup(this.subject, [{ ...this.task, ...this.learningInfo, done: this.timeTask.done, actual_minutes: this.timeTask.actual_minutes }]) + (metadata.length ? `<div class="card-metadata">${metadata.map((text) => `<span>${escape(text)}</span>`).join('')}</div>` : '');
       const remarks = this.options.grouped && !this.options.showGroupedNotes && !this.subject?.supportsLearningInfo ? [] : this.notes;
-      const notes = remarks.length ? `<details class="card-notes" open><summary>学习备注${icon('chevron')}</summary>${remarks.map(note => `<p>${escape(note)}</p>`).join('')}</details>` : '';
+      const notes = remarks.length ? `<details class="card-notes" ${this.options.exporting ? 'open' : ''}><summary>学习备注${icon('chevron')}</summary>${remarks.map(note => `<p>${escape(note)}</p>`).join('')}</details>` : '';
       return detail || tags || notes ? `<div class="card-content">${detail}${tags}${notes}</div>` : '';
     }
 
@@ -757,83 +758,87 @@
     return progress;
   }
 
-  function taskCardsMarkup(tasks, CardView = DailyTaskCardView, grouped = false, showGroupedNotes = false) {
-    return tasks.length ? `<ul class="task-list">${tasks.map(task => new CardView(task, { compact: true, chapter: !grouped, grouped, showGroupedNotes }).render()).join('')}</ul>` : '';
+  function learningTagsMarkup(subject, tasks) {
+    const model = subject?.learningInfo ? subject : window.StudyModels.createSubject(subject || {id:'',chapters:[]});
+    const infos = tasks.map(task => model.learningInfo(task));
+    const range = (values, format = String) => {
+      const known = values.filter(value => value !== null && value !== undefined);
+      if (!known.length) return '未提供';
+      const min = Math.min(...known), max = Math.max(...known);
+      return min === max ? format(min) : `${format(min)}–${format(max)}`;
+    };
+    const estimates = new Map();
+    for (const task of tasks) {
+      const key = task.estimate_group || canonicalTask(task)?.estimate_group || task.task_id || task.id;
+      const value = Object.hasOwn(task, 'estimated_minutes') ? task.estimated_minutes : canonicalTask(task)?.estimated_minutes;
+      if (!estimates.has(key)) estimates.set(key, null);
+      if (Number.isFinite(value) && value >= 0) estimates.set(key, Math.max(estimates.get(key) ?? 0, value));
+    }
+    const knownTimes = [...estimates.values()].filter(value => value !== null);
+    const unknownTimes = estimates.size - knownTimes.length;
+    const minutes = knownTimes.reduce((sum, value) => sum + value, 0);
+    const labels = [
+      `任务时间：${knownTimes.length ? formattedTime(minutes) + (unknownTimes ? `（另 ${unknownTimes} 项未提供）` : '') : '未提供'}`,
+      `难度：${range(infos.map(info => /^[☆★]{1,5}$/.test(info.difficulty || '') ? info.difficulty.length : null), value => '☆'.repeat(value))}`,
+      `小题考频：${range(infos.map(info => info.exam_frequency.small))}`,
+      `大题考频：${range(infos.map(info => info.exam_frequency.large))}`,
+    ];
+    if (tasks.some(task => task.done)) {
+      const actual = actualSummary(tasks);
+      labels.push(`实际用时：${actual.actualKnown ? formattedTime(actual.actualMinutes || 0) : '待补记'}${actual.actualUnknown && actual.actualKnown ? '（部分待补记）' : ''}`);
+    }
+    return `<span class="learning-tags">${labels.map(label => `<span>${escape(label)}</span>`).join('')}</span>`;
   }
 
-  function chapterNotesMarkup(notes, key, { plan = false, closed = false } = {}) {
+  function taskCardsMarkup(tasks, CardView = DailyTaskCardView, grouped = false, showGroupedNotes = false, exporting = false) {
+    const tag = CardView === DailyTaskCardView ? 'ul' : 'div';
+    return tasks.length ? `<${tag} class="task-list">${tasks.map(task => new CardView(task, { compact: true, chapter: !grouped, grouped, showGroupedNotes, exporting }).render()).join('')}</${tag}>` : '';
+  }
+
+  function chapterNotesMarkup(notes, key, { plan = false, closed = true } = {}) {
     if (!notes.length) return '';
     return `<details class="${plan ? 'plan-chapter-notes' : 'study-chapter-notes'}" data-notes-key="${escape(key)}" ${closed ? '' : 'open'}><summary>学习备注${icon('chevron')}</summary>${notes.map(note => `<p>${escape(note)}</p>`).join('')}</details>`;
   }
 
-  function rememberChapterNotes(event, closedNotes) {
+  function rememberChapterNotes(event, openedNotes) {
     const notes = event.target.closest('details[data-notes-key] > summary')?.parentElement;
     if (!notes) return false;
-    if (notes.open) closedNotes.add(notes.dataset.notesKey);
-    else closedNotes.delete(notes.dataset.notesKey);
+    if (notes.open) openedNotes.delete(notes.dataset.notesKey);
+    else openedNotes.add(notes.dataset.notesKey);
     return true;
   }
 
-  function phasePanelIn(container, key) {
-    return [...container.querySelectorAll('[data-phase-key]')].find(panel => panel.dataset.phaseKey === key);
-  }
-
-  class StudyPhaseView {
-    constructor(subject, phase, chapters) {
+  class DailyChapterView {
+    constructor(subject, chapter, CardView = DailyTaskCardView) {
       this.subject = subject;
-      this.phase = phase;
-      this.chapters = chapters;
+      this.chapter = chapter;
+      this.CardView = CardView;
+      this.subjectKey = CardView === HistoryTaskCardView ? `history:${subject.id}` : subject.id;
     }
 
-    static groupChapters(subject, chapters = subject.chapters) {
-      const groups = new Map(subject.phases.map(phase => [phase, []]));
-      for (const chapter of chapters) {
-        const phase = chapter.phase || '';
-        if (!groups.has(phase)) groups.set(phase, []);
-        groups.get(phase).push(chapter);
-      }
-      return groups;
-    }
+    get key() { return studyPhaseKey(this.subjectKey, this.chapter.id || this.chapter.title); }
 
-    get key() { return studyPhaseKey(this.subject.id, this.phase); }
-
-    render(open, count, content = '') {
-      const summaryClass = this.surface === 'plan' ? 'plan-phase-summary' : 'study-phase-summary';
-      return `<details class="${this.surface}-phase-panel" data-phase-key="${escape(this.key)}" data-study-phase="${escape(this.phase)}" ${open ? 'open' : ''}>
-        <summary class="${summaryClass}"><span class="plan-phase-title"><strong>${escape(this.phase || '未分大章节')}</strong><small>${escape(count)}</small></span><span class="plan-phase-meta">${phaseMetadata(this.subject, this.phase, this.chapters)}</span>${icon('chevron')}</summary>${content}
-      </details>`;
-    }
-  }
-
-  class DailyPhaseView extends StudyPhaseView {
-    get surface() { return 'daily'; }
-
-    renderChecklist({ chapters, tasks }, exporting) {
-      const open = exporting || expandedDailyPhases.has(this.key);
-      const count = tasks.length ? `${tasks.filter(task => task.done).length} / ${tasks.length} 项`
-        : `${this.chapters.reduce((total, chapter) => total + chapter.tasks.length, 0)} 项计划`;
-      const choose = !exporting && this.chapters.some(chapter => chapter.tasks.length)
-        ? `<button type="button" class="text-button" data-action="choose-phase" data-subject="${escape(this.subject.id)}" data-phase="${escape(this.phase)}">选择本章任务</button>` : '';
-      const content = open ? `<div class="daily-phase-content">${choose}${[...chapters.values()].map(chapter => {
-        const chapterKey = studyPhaseKey(this.subject.id, chapter.id || chapter.title);
-        const sectionGroups = new Map();
+    render(exporting = false) {
+      const { subject, chapter, CardView, key } = this;
+      const open = exporting || expandedDailyChapters.has(key);
+      let content = '';
+      if (open) {
+        const groups = new Map();
         for (const task of chapter.tasks) {
-          const sectionName = this.subject.learningInfo(task).section_name || '';
-          if (!sectionGroups.has(sectionName)) sectionGroups.set(sectionName, []);
-          sectionGroups.get(sectionName).push(task);
+          const name = subject.learningInfo(task).section_name || '';
+          if (!groups.has(name)) groups.set(name, []);
+          groups.get(name).push(task);
         }
-        const chapterNotes = this.subject.supportsLearningInfo ? '' : chapterNotesMarkup(this.subject.chapterNotes({ ...chapter, tasks: [] }), chapterKey, { closed: !exporting && closedDailyNotes.has(chapterKey) });
-        const sections = [...sectionGroups].map(([sectionName, sectionTasks]) => {
-          const sectionKey = studyPhaseKey(this.subject.id, `${chapter.id || chapter.title}::${sectionName || '未分小节'}`);
-          const cards = taskCardsMarkup(sectionTasks, DailyTaskCardView, true, true);
-          if (!sectionName) return cards;
-          const sectionOpen = exporting || !closedDailySections.has(sectionKey);
-          return `<details class="daily-subsection-group" data-daily-subsection-key="${escape(sectionKey)}" ${sectionOpen ? 'open' : ''}><summary class="daily-subsection-summary"><span>${escape(sectionName)}</span>${icon('chevron')}</summary>${cards}</details>`;
-        }).join('');
-        const chapterOpen = exporting || !closedDailyChapters.has(chapterKey);
-        return `<details class="daily-chapter-group" data-daily-chapter-key="${escape(chapterKey)}" ${chapterOpen ? 'open' : ''}><summary class="daily-chapter-summary"><span>${escape(chapter.title)}</span>${icon('chevron')}</summary>${chapterNotes}${sections}</details>`;
-      }).join('') || '<p class="plan-board-empty">今日暂无任务</p>'}</div>` : '';
-      return this.render(open, count, content);
+        const notes = subject.supportsLearningInfo ? '' : chapterNotesMarkup(subject.chapterNotes({ ...chapter, tasks: [] }), key, { closed: !exporting && !openDailyNotes.has(key) });
+        const choose = !exporting && CardView === DailyTaskCardView && subject.chapters.some(item => item.id === chapter.id)
+          ? `<button type="button" class="text-button" data-action="choose-chapter" data-subject="${escape(subject.id)}" data-chapter="${escape(chapter.id)}">选择本章任务</button>` : '';
+        content = `<div class="daily-chapter-content">${choose}${notes}${[...groups].map(([name, tasks]) => {
+          const sectionKey = studyPhaseKey(this.subjectKey, `${chapter.id || chapter.title}::${name || '未分小节'}`);
+          const sectionOpen = exporting || expandedDailySections.has(sectionKey);
+          return `<details class="daily-subsection-group" data-daily-subsection-key="${escape(sectionKey)}" ${sectionOpen ? 'open' : ''}><summary class="daily-subsection-summary"><span class="chapter-title">${escape(name || '未分小章节')}</span>${learningTagsMarkup(subject, tasks)}${icon('chevron')}</summary>${sectionOpen ? taskCardsMarkup(tasks, CardView, true, true, exporting) : ''}</details>`;
+        }).join('')}</div>`;
+      }
+      return `<details class="daily-chapter-group" data-daily-chapter-key="${escape(key)}" ${open ? 'open' : ''}><summary class="daily-chapter-summary"><span class="chapter-title">${escape(chapter.title)}</span>${learningTagsMarkup(subject, chapter.tasks)}${icon('chevron')}</summary>${content}</details>`;
     }
   }
 
@@ -842,29 +847,19 @@
     return subject.chapters.includes(chapter) ? chapter : null;
   }
 
-  function dailyPhasesMarkup(subject, tasks, exporting = false) {
+  function dailyPhasesMarkup(subject, tasks, exporting = false, CardView = DailyTaskCardView) {
     const model = subject instanceof window.StudyModels.StudySubject ? subject : window.StudyModels.createSubject(subject);
-    const phases = new Map();
+    const chapters = new Map();
     for (const task of tasks) {
-      const chapter = assignedChapter(subject, task);
-      const phase = chapter?.phase || '';
-      const chapterId = task.chapter_id || chapter?.id || '';
-      const title = task.chapter_title || chapter?.title || '未分小章节';
-      if (!phases.has(phase)) phases.set(phase, { chapters: new Map(), tasks: [] });
-      const group = phases.get(phase);
-      if (!group.chapters.has(chapterId || title)) group.chapters.set(chapterId || title, { ...chapter, id: chapterId, title, tasks: [] });
-      group.chapters.get(chapterId || title).tasks.push(task);
-      group.tasks.push(task);
+      const definition = assignedChapter(subject, task);
+      const chapterId = task.chapter_id || definition?.id || '';
+      const title = task.chapter_title || definition?.title || '未分大章节';
+      const key = chapterId || title;
+      if (!chapters.has(key)) chapters.set(key, { ...definition, id: chapterId, title, tasks: [] });
+      chapters.get(key).tasks.push(task);
     }
-    const planned = StudyPhaseView.groupChapters(model);
-    for (const [phase, group] of phases) if (!planned.has(phase)) planned.set(phase, [...group.chapters.values()]);
-    // The journal is a view of today's assignments, not the full plan catalogue.
-    // Keep catalogue-only phases for the plan board and picker, but don't show
-    // them in the daily card until at least one task from that phase is scheduled.
-    return [...planned].filter(([phase]) => phases.has(phase)).map(([phase, chapters]) => {
-      const group = phases.get(phase) || { chapters: new Map(), tasks: [] };
-      return new DailyPhaseView(model, phase, chapters).renderChecklist(group, exporting);
-    }).join('');
+    const order = new Map(subject.chapters.map((chapter, index) => [chapter.id, index]));
+    return `<div class="daily-chapters">${[...chapters.values()].sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity)).map(chapter => new DailyChapterView(model, chapter, CardView).render(exporting)).join('')}</div>`;
   }
 
   function stageProgressMarkup(subject, progress) {
@@ -895,10 +890,11 @@
       const tasks = subjectAssignments(subject.id, assignments);
       const allDone = tasks.length && tasks.every(task => task.done);
       const open = exporting ? tasks.length > 0 : !history && expandedSubjects.has(subject.id);
-      const taskContent = open ? (history ? taskCardsMarkup(tasks, HistoryTaskCardView) : dailyPhasesMarkup(subject, tasks, exporting)) : '';
+      const taskContent = open ? dailyPhasesMarkup(subject, tasks, exporting, history ? HistoryTaskCardView : DailyTaskCardView) : '';
       const summary = tasks.length ? progressSummary(subject, tasks, subjectProgress(subject, stageProgress?.[subject.id]), open && !exporting) : '';
       const name = escape(subjectName(subject));
-      const title = `<strong class="subject-name" id="subject-name-${escape(subject.id)}">${name}</strong>`;
+      const stage = subject.studyStage ?? subject.chapters[0]?.phase ?? '';
+      const title = `<strong class="subject-name" id="subject-name-${escape(subject.id)}">${name}</strong>${stage ? `<span class="subject-property">${escape(stage)}</span>` : ''}`;
       const heading = catalogue().subjects.has(subject.id)
         ? `<button type="button" class="subject-button" data-action="choose" aria-haspopup="dialog" aria-controls="library-dialog" data-subject="${escape(subject.id)}" aria-label="选择${name}的章节任务">${title}</button>`
         : `<span class="subject-button">${title}</span>`;
@@ -1124,24 +1120,21 @@
     if ($(id).open) $(id).close();
   }
 
-  function chooseSubject(id, requestedPhase) {
+  function chooseSubject(id, requestedChapter) {
     if (actionBusy || !state) return;
     const subject = library.find((item) => item.id === id);
     if (!subject) return;
     const available = new Set(subject.chapters.flatMap((chapter) => chapter.tasks.map((task) => task.id)));
     const selected = new Set(subjectAssignments(id).filter((assignment) => available.has(assignment.task_id)).map((assignment) => assignment.task_id));
-    const firstSelected = subject.chapters.find((chapter) => !new LearningChapter(chapter).completed && chapter.tasks.some((task) => selected.has(task.id)));
-    const nextChapter = subject.chapters.find((chapter) => chapter.tasks.some((task) => !libraryTaskCompleted(task.id)));
-    const phase = requestedPhase || '';
-    const progressPhase = requestedPhase ?? subject.resolvePhase(state.subject_phases[id], task => libraryTaskCompleted(task.id), [...selected]);
+    const progressPhase = subject.resolvePhase(state.subject_phases[id] ?? subject.studyStage, task => libraryTaskCompleted(task.id), [...selected]);
     subjectDraft = {
-      subject, selected, chapterId: firstSelected?.id || nextChapter?.id || subject.chapters[0]?.id, query: '', phase, progressPhase,
-      phaseFolds: new Map(requestedPhase === undefined ? [] : [[phase, true]]), closedNotes: new Set(),
+      subject, selected, chapterId: requestedChapter || null, query: '', phase: '', progressPhase,
+      chapterFolds: new Map(), sectionFolds: new Map(), openNotes: new Set(),
     };
-    $('library-title').textContent = `${subjectName(subject)} · 选择学习任务`;
+    $('library-title').textContent = `${subjectName(subject)}${subject.studyStage ? ` · ${subject.studyStage}` : ''} · 选择学习任务`;
     $('library-search').value = '';
-    $('library-phase').innerHTML = '<option value="">全部大章节</option>' + phaseOptions(subject, phase);
-    $('library-phase').value = phase;
+    $('library-phase').innerHTML = '<option value="">全部任务来源</option>' + phaseOptions(subject);
+    $('library-phase').value = '';
     renderLibrary();
     openDialog('library-dialog');
     $('library-search').focus({ preventScroll: true });
@@ -1181,59 +1174,45 @@
     badge.setAttribute('aria-label', `已选 ${count} 项`);
   }
 
-  class LibraryPhaseView extends StudyPhaseView {
-    get surface() { return 'library'; }
-  }
-
-  function libraryPhaseOpen(phase) {
-    return subjectDraft.phaseFolds?.get(phase) ?? Boolean(subjectDraft.query.trim());
-  }
-
   function renderLibraryNavigation(chapters) {
-    const { subject, query } = subjectDraft;
-    const completedFolds = new Set([...$('chapter-list').querySelectorAll('details[data-completed-group][open]')].map(fold => fold.dataset.completedGroup));
-    const phases = StudyPhaseView.groupChapters(subject, chapters);
-    const allPhases = StudyPhaseView.groupChapters(subject);
-    const renderChapters = (nodes) => nodes.map((node) => {
-      const chapter = node.data;
-      const chosen = chapter.tasks.filter((task) => subjectDraft.selected.has(task.id)).length;
-      return `<button type="button" class="chapter-button" data-chapter="${escape(chapter.id)}" aria-current="${chapter.id === subjectDraft.chapterId}"><span>${escape(chapter.title)}</span>${chosen ? `<span class="chapter-selected" aria-label="已选 ${chosen} 项">${chosen}</span>` : ''}</button>`;
-    }).join('');
-    $('chapter-list').innerHTML = [...phases].map(([phase, matches]) => {
-      if ((subjectDraft.phase && phase !== subjectDraft.phase) || (query.trim() && !matches.length && !phase.toLowerCase().includes(query.trim().toLowerCase()))) return '';
-      const view = new LibraryPhaseView(subject, phase, allPhases.get(phase) || matches);
-      const open = libraryPhaseOpen(phase);
-      const groupKey = `chapters:${view.key}`;
-      const content = open ? `<div class="library-phase-chapters">${matches.length
-        ? new LearningGroup(subject, matches.map(chapter => new LearningChapter(chapter))).renderGroups(renderChapters, { key: groupKey, open: completedFolds.has(groupKey), title: '已完成章节' })
-        : '<p class="plan-board-empty">暂无小章节</p>'}</div>` : '';
-      return view.render(open, `${matches.length} 章`, content);
-    }).join('') || '<div class="empty-state"><p>没有匹配的章节</p></div>';
+    const { subject } = subjectDraft;
+    $('chapter-list').innerHTML = chapters.map(chapter => {
+      const open = subjectDraft.chapterFolds?.get(chapter.id) ?? false;
+      const chosen = chapter.tasks.filter(task => subjectDraft.selected.has(task.id)).length;
+      return `<details class="library-chapter-panel" data-library-chapter-key="${escape(chapter.id)}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(chapter.title)}</span>${learningTagsMarkup(subject, chapter.tasks)}<span>${chapter.tasks.length} 项${chosen ? ` · 已选 ${chosen}` : ''}</span>${icon('chevron')}</summary>${open ? `<button type="button" class="chapter-button" data-chapter="${escape(chapter.id)}" aria-current="${chapter.id === subjectDraft.chapterId}"><span>查看本章小章节</span>${chosen ? `<span class="chapter-selected">${chosen}</span>` : ''}</button>` : ''}</details>`;
+    }).join('') || '<div class="empty-state"><p>没有匹配的大章节</p></div>';
   }
 
   function renderLibraryContent(chapter, hasChapters) {
     if (!chapter) {
-      const message = hasChapters ? '展开大章节后选择小章节' : subjectDraft.query ? '没有找到匹配的任务' : '暂无小章节任务';
+      const message = hasChapters ? '展开大章节，查看其中的小章节' : subjectDraft.query ? '没有找到匹配的任务' : '暂无大章节任务';
       $('chapter-content').innerHTML = `<div class="empty-state">${icon('search')}<strong>${message}</strong></div>`;
       return;
     }
-    const visible = new LearningChapter(chapter, visibleTasks(chapter));
-    const pending = visible.partition().pending.map((node) => node.data);
-    const allChosen = pending.length && pending.every((task) => subjectDraft.selected.has(task.id));
-    const groupKey = `library:${subjectDraft.subject.id}:${chapter.id}`;
-    const previousGroup = $('chapter-content').querySelector('details[data-completed-group]');
-    const expanded = previousGroup?.dataset.completedGroup === groupKey && previousGroup.open;
-    const today = new Map(subjectAssignments(subjectDraft.subject.id).map((task) => [task.task_id, task]));
-    const taskCards = (entries) => `<div class="library-tasks">${entries.map((task) => new LibraryTaskCardView(task, { compact: true, grouped: true, assignment: today.get(task.id), selected: subjectDraft.selected.has(task.id) }).render()).join('')}</div>`;
-    const notes = subjectDraft.subject.supportsLearningInfo ? '' : chapterNotesMarkup(subjectDraft.subject.chapterNotes(chapter), chapter.id, { closed: subjectDraft.closedNotes?.has(chapter.id) });
-    CardMotion.update($('chapter-content'), `<div class="chapter-heading"><div><h3>${escape(chapter.title)}</h3></div>${pending.length ? `<button class="text-button" id="toggle-chapter" type="button">${allChosen ? '取消未完成全选' : '全选未完成'}</button>` : ''}</div>${notes}${visible.renderGroups((nodes) => taskCards(nodes.map((node) => node.data)), { key: groupKey, open: expanded })}`);
+    const visible = visibleTasks(chapter);
+    const pending = visible.filter(task => !libraryTaskCompleted(task.id));
+    const allChosen = pending.length && pending.every(task => subjectDraft.selected.has(task.id));
+    const today = new Map(subjectAssignments(subjectDraft.subject.id).map(task => [task.task_id, task]));
+    const groups = new Map(subjectDraft.subject.chapterSections(chapter).map(name => [name, []]));
+    for (const task of visible) {
+      const name = subjectDraft.subject.learningInfo(task).section_name || '';
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(task);
+    }
+    const notes = subjectDraft.subject.supportsLearningInfo ? '' : chapterNotesMarkup(subjectDraft.subject.chapterNotes(chapter), chapter.id, { closed: !subjectDraft.openNotes?.has(chapter.id) });
+    const sections = [...groups].filter(([, tasks]) => !subjectDraft.query || tasks.length).map(([name, tasks]) => {
+      const key = studyPhaseKey(chapter.id, name);
+      const open = subjectDraft.sectionFolds?.get(key) ?? false;
+      const cards = open ? `<div class="library-tasks">${tasks.map(task => new LibraryTaskCardView(task, {compact:true,grouped:true,assignment:today.get(task.id),selected:subjectDraft.selected.has(task.id)}).render()).join('') || '<p class="plan-board-empty">暂无任务</p>'}</div>` : '';
+      return `<details class="library-section-panel" data-library-section-key="${escape(key)}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(name || '未分小章节')}</span>${learningTagsMarkup(subjectDraft.subject, tasks)}${icon('chevron')}</summary>${cards}</details>`;
+    }).join('');
+    CardMotion.update($('chapter-content'), `<div class="chapter-heading"><h3>${escape(chapter.title)}</h3>${pending.length ? `<button class="text-button" id="toggle-chapter" type="button">${allChosen ? '取消未完成全选' : '全选未完成'}</button>` : ''}</div>${notes}${sections}`);
   }
 
   function renderLibrary() {
     window.clearTimeout(searchTimer);
     const chapters = filteredChapters();
-    const available = chapters.filter(chapter => libraryPhaseOpen(chapter.phase || ''));
-    const chapter = available.find(item => item.id === subjectDraft.chapterId) || available[0];
+    const chapter = chapters.find(item => item.id === subjectDraft.chapterId && subjectDraft.chapterFolds?.get(item.id));
     if (chapter) subjectDraft.chapterId = chapter.id;
     renderLibraryNavigation(chapters);
     renderLibraryContent(chapter, chapters.length > 0);
@@ -1268,11 +1247,6 @@
       return;
     }
     state.assignments = assignments;
-    const focused = replacement.find(task => task.chapter_id === subjectDraft.chapterId && !existing.has(task.task_id));
-    if (focused) {
-      expandedSubjects.add(id);
-      expandedDailyPhases.add(studyPhaseKey(id, assignedChapter(subjectDraft.subject, focused)?.phase || ''));
-    }
     closeDialog('library-dialog');
     changed();
     [...document.querySelectorAll('.subject-button')].find((element) => element.dataset.subject === id)?.focus({ preventScroll: true });
@@ -1299,13 +1273,18 @@
   }
 
   function renderHistoryRecord(record) {
+    if (historyRecord?.date !== record.date) {
+      for (const expanded of [expandedDailyChapters, expandedDailySections]) {
+        for (const key of expanded) if (key.startsWith('["history:')) expanded.delete(key);
+      }
+    }
     historyRecord = record;
     const assignments = record.assignments;
     const completed = assignments.filter(task => task.done).length;
     $('history-content').innerHTML = `<div class="history-detail-heading"><h3>${escape(readableDate(record.date))}</h3><span>${checkinCount(completed, assignments.length)}<small class="history-time-line">${escape(actualSummaryText(assignments))}</small></span></div>${assignments.length ? subjectsForAssignments(assignments).map(subject => {
       const tasks = subjectAssignments(subject.id, assignments);
       if (!tasks.length) return '';
-      return `<section class="history-subject"><h4 class="subject-name">${escape(subjectName(subject))}</h4>${tasks.map(task => new HistoryTaskCardView(task, { compact: true, chapter: true }).render()).join('')}</section>`;
+      return `<section class="history-subject"><h4 class="subject-name">${escape(subjectName(subject))}</h4>${dailyPhasesMarkup(subject, tasks, false, HistoryTaskCardView)}</section>`;
     }).join('') : '<div class="empty-state"><strong>这一天没有安排任务</strong></div>'}`;
     $('export-history-button').hidden = !assignments.length;
     updateControls();
@@ -1457,9 +1436,9 @@
     }
   }
 
-  function planPhase(subject) {
-    const phase = planPhaseFilters.get(subject.id);
-    return subject.phases.includes(phase) ? phase : '';
+  function planChapterFilter(subject) {
+    const phase = planChapterFilters.get(subject.id);
+    return subject.chapters.some(chapter => chapter.id === phase) ? phase : '';
   }
 
   function phaseOptions(subject, selected = '') {
@@ -1470,8 +1449,8 @@
     const subjectId = $('plan-filter').value;
     const subject = subjectId ? catalogue().subjects.get(subjectId) : library.find(item => item.chapters.length);
     if (!subject) return null;
-    const phase = subjectId ? planPhase(subject) : '';
-    const chapter = subject.chapters.find(item => !phase || item.phase === phase);
+    const phase = subjectId ? planChapterFilter(subject) : '';
+    const chapter = subject.chapters.find(item => !phase || item.id === phase);
     return chapter ? { subjectId: subject.id, chapterId: chapter.id } : null;
   }
 
@@ -1486,84 +1465,48 @@
     });
   }
 
+  function planTaskCardMarkup(task, subject, chapter, locked, planned) {
+    const disabled = locked ? 'disabled' : '';
+    const added = planned.has(task.task_id);
+    const key = `plan-task:${task.task_id}`;
+    const notes = subject.supportsLearningInfo ? subject.taskNotes(task, chapter) : [];
+    const notesMarkup = notes.length ? `<details class="card-notes" data-notes-key="${escape(key)}" ${planOpenNotes.has(key) ? 'open' : ''}><summary>学习备注${icon('chevron')}</summary>${notes.map(note => `<p>${escape(note)}</p>`).join('')}</details>` : '';
+    return `<article class="plan-card ${planEditing === task.task_id ? 'is-editing' : ''}" data-plan-task="${escape(task.task_id)}" draggable="${!locked}"><button type="button" class="plan-card-title" data-plan-action="edit" ${disabled}>${escape(task.title)}</button>${learningTagsMarkup(subject, [task])}${task.detail ? `<p class="plan-card-detail">${escape(task.detail)}</p>` : ''}${notesMarkup}<div class="plan-actions"><button class="text-button" type="button" data-plan-action="add" ${locked || added ? 'disabled' : ''}>${added ? '已在今日清单' : '加入今天'}</button><button class="text-button" type="button" data-plan-action="edit" ${disabled}>编辑</button><button class="text-button" type="button" data-plan-action="remove" ${disabled}>删除</button></div></article>`;
+  }
+
+  function planSectionMarkup(subject, chapter, name, tasks, pageIds, locked, planned) {
+    const key = studyPhaseKey(studyPhaseKey(subject.id, chapter.id), name);
+    const open = planSectionFolds.get(key) ?? false;
+    const disabled = locked ? 'disabled' : '';
+    const cards = open ? tasks.filter(task => pageIds.has(task.task_id)).map(task => planTaskCardMarkup(task, subject, chapter, locked, planned)).join('') : '';
+    const content = open ? `<div class="plan-column-actions"><button type="button" class="text-button" data-board-action="new" ${disabled}>＋任务</button>${name ? `<button type="button" class="text-button" data-board-action="rename-section" ${disabled}>重命名小章节</button>` : ''}</div><div class="plan-chapter-cards">${cards || '<p class="plan-board-empty">本页暂无任务</p>'}</div>` : '';
+    return `<details class="plan-section-panel" data-plan-section-key="${escape(key)}" data-board-section-name="${escape(name)}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(name || '未分小章节')}</span>${learningTagsMarkup(subject, tasks)}${icon('chevron')}</summary>${content}</details>`;
+  }
+
   function renderPlanChapter({ chapter, tasks }, { subject, locked, planned }) {
+    const key = studyPhaseKey(subject.id, chapter.id);
+    const open = planFoldState.get(key) ?? false;
     const title = escape(chapter.title);
     const disabled = locked ? 'disabled' : '';
-    const rename = chapter.id.startsWith('custom-chapter-') ? `<button type="button" class="text-button" data-board-action="rename-chapter" aria-label="重命名${title}" ${disabled}>重命名</button>` : '';
-    const notesMarkup = subject.supportsLearningInfo ? '' : chapterNotesMarkup(subject.chapterNotes(chapter), chapter.id, { plan: true, closed: planClosedNotes.has(chapter.id) });
-    const cards = tasks.map(task => {
-      const added = planned.has(task.task_id);
-      const key = `plan-task:${task.task_id}`;
-      const notes = subject.supportsLearningInfo ? subject.taskNotes(task, chapter) : [];
-      const taskNotes = notes.length ? `<details class="card-notes" data-notes-key="${escape(key)}" ${planClosedNotes.has(key) ? '' : 'open'}><summary>学习备注${icon('chevron')}</summary>${notes.map(note => `<p>${escape(note)}</p>`).join('')}</details>` : '';
-      return `<article class="plan-card ${planEditing === task.task_id ? 'is-editing' : ''}" data-plan-task="${escape(task.task_id)}" draggable="${!locked}">
-        <button type="button" class="plan-card-title" data-plan-action="edit" ${disabled}>${escape(task.title)}</button>
-        ${task.detail ? `<p class="plan-card-detail">${escape(task.detail)}</p>` : ''}
-        ${taskNotes}
-        <div class="plan-actions"><button class="text-button" type="button" data-plan-action="add" ${locked || added ? 'disabled' : ''}>${added ? '已在今日清单' : '加入今天'}</button><button class="text-button" type="button" data-plan-action="edit" ${disabled}>编辑</button><button class="text-button" type="button" data-plan-action="remove" ${disabled}>删除</button></div>
-      </article>`;
-    }).join('');
-    return `<section class="plan-chapter-group" data-board-chapter-id="${escape(chapter.id)}">
-      <header class="plan-chapter-heading"><h4>${title}</h4><div class="plan-column-actions"><button type="button" class="text-button" data-board-action="new" aria-label="在${title}新建任务" ${disabled}>＋任务</button>${rename}<button type="button" class="text-button plan-remove-chapter" data-board-action="delete-chapter" aria-label="删除小章节：${title}" ${disabled}>删除小章节</button></div></header>
-      ${notesMarkup}
-      <div class="plan-chapter-cards">${cards || '<p class="plan-board-empty">暂无任务</p>'}</div>
-    </section>`;
-  }
-
-  function phaseMetadata(subject, phase, chapters) {
-    if (!phaseSummaries.has(subject)) phaseSummaries.set(subject, new Map());
-    const summaries = phaseSummaries.get(subject);
-    if (!summaries.has(phase)) summaries.set(phase, subject.phaseLearningInfo(phase));
-    const { difficulty, examFrequency, taskKinds } = summaries.get(phase);
-    const range = (metric, format = String) => {
-      if (!metric) return '未提供';
-      const value = metric.min === metric.max ? format(metric.min) : `${format(metric.min)}–${format(metric.max)}`;
-      return metric.known < metric.total ? `${value}（已知）` : value;
-    };
-    const kinds = taskKinds.map(({ name, count }) => `${name} ${count}`).join('、');
-    let single = 0, multi = 0;
-    for (const chapter of chapters) for (const task of chapter.tasks) {
-      if ((state.task_modes[task.id || task.task_id] || task.task_mode) === 'multi-day') multi += 1;
-      else single += 1;
-    }
-    const types = [kinds, single ? `单日 ${single}` : '', multi ? `多日 ${multi}` : ''].filter(Boolean).join(' · ');
-    const frequency = examFrequency.small || examFrequency.large
-      ? `考频范围 小题 ${range(examFrequency.small)} · 大题 ${range(examFrequency.large)}` : '考频 未提供';
-    return [`难度 ${range(difficulty, stars => '☆'.repeat(stars))}`, frequency, `任务类型 ${types || '未提供'}`]
-      .map(value => `<span>${escape(value)}</span>`).join('');
-  }
-
-  class PlanPhaseView extends StudyPhaseView {
-    get surface() { return 'plan'; }
-
-    renderBoard({ query, locked, planned }) {
-      const { subject, phase, chapters, key } = this;
-      const expanded = planFoldState.get(key) ?? Boolean(query);
-      const title = phase || '未分大章节';
-      const matchTitle = query && title.toLowerCase().includes(query);
-      const rows = expanded || query ? planRows(chapters, matchTitle ? '' : query) : null;
-      if (query && !matchTitle && !rows.length) return null;
-      const count = rows ? rows.filter(row => row.task).length : chapters.reduce((total, chapter) => total + chapter.tasks.length, 0);
-      let content = '';
-      if (expanded) {
-        const pageCount = Math.max(1, Math.ceil(rows.length / PLAN_PAGE_SIZE));
-        const page = Math.min(Math.max(0, planPages.get(key) || 0), pageCount - 1);
-        planPages.set(key, page);
-        const groups = new Map();
-        for (const { chapter, task } of rows.slice(page * PLAN_PAGE_SIZE, (page + 1) * PLAN_PAGE_SIZE)) {
-          if (!groups.has(chapter.id)) groups.set(chapter.id, { chapter, tasks: [] });
-          if (task) groups.get(chapter.id).tasks.push(task);
-        }
-        const disabled = locked ? 'disabled' : '';
-        const cards = [...groups.values()].map(group => renderPlanChapter(group, { subject, locked, planned })).join('');
-        content = `<div class="plan-phase-content">
-          ${phase ? `<div class="plan-phase-actions plan-column-actions"><button type="button" class="text-button" data-board-action="new-chapter" ${disabled}>＋小章节</button><button type="button" class="text-button plan-remove-chapter" data-board-action="delete-phase" ${disabled}>删除大章节</button></div>` : ''}
-          ${cards || `<p class="plan-board-empty">${query ? '暂无匹配的小章节或任务' : '暂无小章节'}</p>`}
-          ${pageCount > 1 ? `<div class="plan-column-pagination"><button type="button" class="text-button" data-board-action="previous" ${page === 0 ? 'disabled' : ''}>上一页</button><span>${page + 1} / ${pageCount}</span><button type="button" class="text-button" data-board-action="next" ${page + 1 === pageCount ? 'disabled' : ''}>下一页</button></div>` : ''}
-        </div>`;
+    let content = '';
+    if (open) {
+      const pageCount = Math.max(1, Math.ceil(tasks.length / PLAN_PAGE_SIZE));
+      const page = Math.min(Math.max(0, planPages.get(key) || 0), pageCount - 1);
+      planPages.set(key, page);
+      const pageIds = new Set(tasks.slice(page * PLAN_PAGE_SIZE, (page + 1) * PLAN_PAGE_SIZE).map(task => task.task_id));
+      const groups = new Map(subject.chapterSections(chapter).map(name => [name, []]));
+      for (const task of tasks) {
+        const name = subject.learningInfo(task).section_name || '';
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(task);
       }
-      return { count, html: this.render(expanded, `${count} 项`, content) };
+      const sections = [...groups].map(([name, rows]) => planSectionMarkup(subject, chapter, name, rows, pageIds, locked, planned)).join('');
+      const notes = subject.supportsLearningInfo ? '' : chapterNotesMarkup(subject.chapterNotes(chapter), chapter.id, {plan:true,closed:!planOpenNotes.has(chapter.id)});
+      const rename = chapter.id.startsWith('custom-chapter-') ? `<button type="button" class="text-button" data-board-action="rename-chapter" ${disabled}>重命名大章节</button>` : '';
+      const pagination = pageCount > 1 ? `<div class="plan-column-pagination"><button type="button" class="text-button" data-board-action="previous" ${page === 0 ? 'disabled' : ''}>上一页</button><span>${page + 1} / ${pageCount}</span><button type="button" class="text-button" data-board-action="next" ${page + 1 === pageCount ? 'disabled' : ''}>下一页</button></div>` : '';
+      content = `<div class="plan-chapter-content"><div class="plan-column-actions"><button type="button" class="text-button" data-board-action="new-chapter" ${disabled}>＋小章节</button><button type="button" class="text-button" data-board-action="new" ${disabled}>＋任务</button>${rename}<button type="button" class="text-button plan-remove-chapter" data-board-action="delete-chapter" ${disabled}>删除大章节</button></div>${notes}${sections || '<p class="plan-board-empty">暂无小章节</p>'}${pagination}</div>`;
     }
+    return `<details class="plan-chapter-panel" data-plan-chapter-key="${escape(key)}" data-board-chapter-id="${escape(chapter.id)}" ${open ? 'open' : ''}><summary><span class="chapter-title">${title}</span>${learningTagsMarkup(subject, chapter.tasks)}<span>${tasks.length} 项</span>${icon('chevron')}</summary>${content}</details>`;
   }
 
   function renderPlans() {
@@ -1585,10 +1528,10 @@
     const subjects = library.filter(subject => !subjectId || subject.id === subjectId);
     const phaseFilter = $('plan-phase-filter');
     const selectedSubject = subjectId ? subjects[0] : null;
-    const phase = selectedSubject ? planPhase(selectedSubject) : '';
-    phaseFilter.disabled = !selectedSubject?.phases.length;
+    const phase = selectedSubject ? planChapterFilter(selectedSubject) : '';
+    phaseFilter.disabled = !selectedSubject?.chapters.length;
     phaseFilter.innerHTML = selectedSubject
-      ? '<option value="">全部大章节</option>' + phaseOptions(selectedSubject, phase)
+      ? '<option value="">全部大章节</option>' + selectedSubject.chapters.map(chapter => `<option value="${escape(chapter.id)}" ${phase === chapter.id ? 'selected' : ''}>${escape(chapter.title)}</option>`).join('')
       : '<option value="">先选学科</option>';
     const planned = new Set(state.assignments.map(task => task.task_id));
     const locked = actionBusy || !$('plan-editor-panel').hidden;
@@ -1596,17 +1539,20 @@
     $('new-plan-subject').disabled = locked;
     let visibleCount = 0;
     $('plan-list').innerHTML = subjects.map(subject => {
-      const phaseGroups = StudyPhaseView.groupChapters(subject);
-      const panels = [...phaseGroups].filter(([name]) => !phase || name === phase)
-        .map(([name, chapters]) => new PlanPhaseView(subject, name, chapters).renderBoard({ query, locked, planned })).filter(Boolean);
+      const panels = subject.chapters.filter(chapter => !phase || chapter.id === phase).flatMap(chapter => {
+        const rows = planRows([chapter], query);
+        if (query && !rows.length) return [];
+        const tasks = rows.filter(row => row.task).map(row => row.task);
+        return [{count:tasks.length,html:renderPlanChapter({chapter,tasks},{subject,locked,planned})}];
+      });
       const taskCount = panels.reduce((total, panel) => total + panel.count, 0);
       visibleCount += taskCount;
       const disabled = locked ? 'disabled' : '';
       const empty = query ? '暂无匹配的小章节或任务' : '先新建大章节';
       return `<section class="plan-column" data-board-subject="${escape(subject.id)}" aria-labelledby="plan-column-${escape(subject.id)}">
         <div class="plan-column-heading">
-          <div class="plan-column-context"><h3 id="plan-column-${escape(subject.id)}">${escape(subject.name)}</h3>${phase ? '' : `<span>${taskCount} 项</span>`}</div>
-          <div class="plan-column-actions"><button type="button" class="text-button" data-board-action="new-phase" ${disabled}>＋大章节</button></div>
+          <div class="plan-column-context"><h3 id="plan-column-${escape(subject.id)}">${escape(subject.name)}</h3>${subject.studyStage ? `<span class="subject-property">${escape(subject.studyStage)}</span>` : ''}<span>${taskCount} 项</span></div>
+          <div class="plan-column-actions"><button type="button" class="text-button" data-board-action="edit-subject" ${disabled}>学科属性</button><button type="button" class="text-button" data-board-action="new-phase" ${disabled}>＋大章节</button></div>
         </div>
         <div class="plan-column-cards">${panels.map(panel => panel.html).join('') || `<p class="plan-board-empty">${empty}</p>`}</div>
       </section>`;
@@ -1626,12 +1572,12 @@
 
   function planChapterOptions(selected = '') {
     const subject = catalogue().subjects.get($('plan-subject').value);
-    $('plan-chapter').innerHTML = '<option value="">选择小章节</option>' + (subject ? chapterOptions(subject, selected) : '');
+    $('plan-chapter').innerHTML = '<option value="">选择大章节</option>' + (subject ? chapterOptions(subject, selected) : '');
     if (!subject?.chapters.some(chapter => chapter.id === selected)) $('plan-chapter').value = '';
   }
 
   function planTaskFingerprint(task) {
-    return JSON.stringify([task.title, task.detail || '', task.subject_id, task.chapter_id, task.estimated_minutes ?? null, task.task_mode || 'single-day']);
+    return JSON.stringify([task.title, task.detail || '', task.subject_id, task.chapter_id, task.section_name || '', task.estimated_minutes ?? null, task.task_mode || 'single-day']);
   }
 
   function showPlanEditor(form, title, focus) {
@@ -1643,8 +1589,16 @@
     $(focus).focus({ preventScroll: true });
   }
 
-  function editPlanTask(task = null, subjectId = '', chapterId = '') {
-    if (chapterDraft || phaseSubjectId || (!$('plan-editor-panel').hidden && !$('plan-subject-form').hidden) || !library.length) return;
+  function planSectionOptions(selected = '') {
+    const subject = catalogue().subjects.get($('plan-subject').value);
+    const chapter = subject?.chapters.find(item => item.id === $('plan-chapter').value);
+    const names = chapter ? subject.chapterSections(chapter).filter(Boolean) : [];
+    $('plan-section').innerHTML = '<option value="">未分小章节</option>' + names.map(name => `<option value="${escape(name)}" ${name === selected ? 'selected' : ''}>${escape(name)}</option>`).join('');
+    $('plan-section').value = names.includes(selected) ? selected : '';
+  }
+
+  function editPlanTask(task = null, subjectId = '', chapterId = '', sectionName = '') {
+    if (chapterDraft || sectionDraft || chapterSubjectId || (!$('plan-editor-panel').hidden && !$('plan-subject-form').hidden) || !library.length) return;
     planEditing = task?.task_id || null;
     planEditBaseline = task ? planTaskFingerprint(task) : null;
     $('plan-task-title').value = task?.title || '';
@@ -1653,31 +1607,39 @@
     $('plan-task-mode').value = task?.task_mode || 'single-day';
     $('plan-subject').value = task?.subject_id || subjectId || library[0].id;
     planChapterOptions(task?.chapter_id || chapterId);
+    const subject = catalogue().subjects.get($('plan-subject').value);
+    planSectionOptions(task ? subject.learningInfo(task).section_name : sectionName);
     showPlanEditor('plan-form', task ? '编辑任务' : '新建任务', 'plan-task-title');
   }
 
-  function editPlanChapter(subject, chapter = null, parentPhase = '') {
-    if (!subject.phases.length && !chapter) return;
-    chapterDraft = {
-      subjectId: subject.id,
-      id: chapter?.id || `custom-chapter-${crypto.randomUUID()}`,
-      original: chapter,
-    };
-    const parent = $('plan-chapter-phase');
-    const existingUnphased = chapter && !chapter.phase;
-    const preferred = parentPhase || planPhase(subject) || state.subject_phases[subject.id];
-    const selected = chapter ? chapter.phase || '' : subject.phases.includes(preferred) ? preferred : subject.phases[0];
-    parent.required = !existingUnphased;
-    parent.innerHTML = (existingUnphased ? '<option value="">未分阶段</option>' : '') + phaseOptions(subject, selected);
-    $('plan-chapter-title').value = chapter?.title || '';
-    showPlanEditor('plan-chapter-form', `${chapter ? '编辑小章节' : '新建小章节'} · ${subject.name}`, 'plan-chapter-title');
+  function editPlanChapter(subject, chapter = null) {
+    chapterDraft = { subjectId: subject.id, id: chapter?.id || `custom-chapter-${crypto.randomUUID()}`, original: chapter };
+    chapterSubjectId = subject.id;
+    $('plan-phase-name').value = chapter?.title || '';
+    showPlanEditor('plan-phase-form', `${chapter ? '编辑大章节' : '新建大章节'} · ${subject.name}`, 'plan-phase-name');
+  }
+
+  function editPlanSection(subject, chapter, originalName) {
+    sectionDraft = {subjectId:subject.id,chapterId:chapter.id,originalName};
+    $('plan-chapter-phase').innerHTML = chapterOptions(subject, chapter.id);
+    $('plan-chapter-title').value = originalName || '';
+    showPlanEditor('plan-chapter-form', `${originalName ? '编辑小章节' : '新建小章节'} · ${subject.name}`, 'plan-chapter-title');
+  }
+
+  function editPlanSubject(subject = null) {
+    subjectEditing = subject ? {id:subject.id,name:subject.name,stage:subject.studyStage} : null;
+    $('plan-subject-name').value = subject?.name || '';
+    $('plan-subject-stage').value = subject?.studyStage ?? '基础一轮';
+    showPlanEditor('plan-subject-form', subject ? '编辑学科属性' : '新建学科', 'plan-subject-name');
   }
 
   function closePlanEditor() {
     planEditing = null;
     planEditBaseline = null;
     chapterDraft = null;
-    phaseSubjectId = null;
+    sectionDraft = null;
+    subjectEditing = null;
+    chapterSubjectId = null;
     $('plan-editor-panel').hidden = true;
     renderPlans();
   }
@@ -1686,7 +1648,8 @@
     if (!state || actionBusy) return;
     planPages.clear();
     planFoldState.clear();
-    planClosedNotes.clear();
+    planSectionFolds.clear();
+    planOpenNotes.clear();
     $('plan-search').value = '';
     $('plan-message').textContent = '';
     closePlanEditor();
@@ -1723,7 +1686,7 @@
 
   function confirmPlanDelete(payload, title, taskCount) {
     planDeleteDraft = { payload, revision: state.revision };
-    const kind = payload.phase ? '大章节' : payload.chapter_id ? '小章节' : '任务';
+    const kind = payload.phase || payload.chapter_id ? '大章节' : '任务';
     $('plan-delete-target').textContent = `删除${kind}「${title}」${taskCount ? `及其中 ${taskCount} 项任务` : ''}`;
     $('plan-delete-detail').textContent = payload.phase
       ? '所属小章节、打卡记录、实际用时和完成状态也会删除。'
@@ -1976,8 +1939,8 @@
       event.preventDefault();
       const sectionPanel = sectionSummary.parentElement;
       const key = sectionPanel.dataset.dailySubsectionKey;
-      if (sectionPanel.open) closedDailySections.add(key);
-      else closedDailySections.delete(key);
+      if (sectionPanel.open) expandedDailySections.delete(key);
+      else expandedDailySections.add(key);
       renderDay();
       [...$('daily-tbody').querySelectorAll('[data-daily-subsection-key]')].find(panel => panel.dataset.dailySubsectionKey === key)?.querySelector(':scope > summary').focus({ preventScroll: true });
       return;
@@ -1987,29 +1950,18 @@
       event.preventDefault();
       const chapterPanel = chapterSummary.parentElement;
       const key = chapterPanel.dataset.dailyChapterKey;
-      if (chapterPanel.open) closedDailyChapters.add(key);
-      else closedDailyChapters.delete(key);
+      if (chapterPanel.open) expandedDailyChapters.delete(key);
+      else expandedDailyChapters.add(key);
       renderDay();
       [...$('daily-tbody').querySelectorAll('[data-daily-chapter-key]')].find(panel => panel.dataset.dailyChapterKey === key)?.querySelector(':scope > summary').focus({ preventScroll: true });
       return;
     }
-    const summary = event.target.closest('.daily-phase-panel > summary');
-    if (summary) {
-      event.preventDefault();
-      const panel = summary.parentElement;
-      const key = panel.dataset.phaseKey;
-      if (panel.open) expandedDailyPhases.delete(key);
-      else expandedDailyPhases.add(key);
-      renderDay();
-      phasePanelIn($('daily-tbody'), key)?.querySelector('summary').focus({ preventScroll: true });
-      return;
-    }
-    if (rememberChapterNotes(event, closedDailyNotes)) return;
+    if (rememberChapterNotes(event, openDailyNotes)) return;
     const button = event.target.closest('button[data-action]');
     if (!button) return;
     const { action, subject: subjectId, task: taskId } = button.dataset;
     if (action === 'choose') chooseSubject(subjectId);
-    else if (action === 'choose-phase') chooseSubject(subjectId, button.dataset.phase);
+    else if (action === 'choose-chapter') chooseSubject(subjectId, button.dataset.chapter);
     else if (action === 'toggle-subject') toggleSubject(subjectId);
     else if (action === 'record-actual') {
       const task = state.assignments.find((item) => item.task_id === taskId);
@@ -2062,16 +2014,17 @@
   });
   $('chapter-list').addEventListener('click', (event) => {
     if (!subjectDraft || actionBusy) return;
-    const summary = event.target.closest('.library-phase-panel > summary');
+    const summary = event.target.closest('.library-chapter-panel > summary');
     if (summary) {
       event.preventDefault();
       const panel = summary.parentElement;
-      const navigation = $('chapter-list');
-      const top = navigation.scrollTop;
-      subjectDraft.phaseFolds.set(panel.dataset.studyPhase, !panel.open);
+      const key = panel.dataset.libraryChapterKey;
+      subjectDraft.chapterFolds.set(key, !panel.open);
+      subjectDraft.chapterId = key;
+      const top = $('chapter-list').scrollTop;
       renderLibrary();
-      navigation.scrollTop = top;
-      phasePanelIn(navigation, panel.dataset.phaseKey)?.querySelector('summary').focus({ preventScroll: true });
+      $('chapter-list').scrollTop = top;
+      [...$('chapter-list').querySelectorAll('[data-library-chapter-key]')].find(item => item.dataset.libraryChapterKey === key)?.querySelector(':scope > summary').focus({preventScroll:true});
       return;
     }
     const button = event.target.closest('[data-chapter]');
@@ -2097,7 +2050,18 @@
     if ($('toggle-chapter')) $('toggle-chapter').textContent = tasks.every((task) => subjectDraft.selected.has(task.id)) ? '取消未完成全选' : '全选未完成';
   });
   $('chapter-content').addEventListener('click', (event) => {
-    if (subjectDraft && rememberChapterNotes(event, subjectDraft.closedNotes)) return;
+    if (!subjectDraft || actionBusy) return;
+    const summary = event.target.closest('.library-section-panel > summary');
+    if (summary) {
+      event.preventDefault();
+      const panel = summary.parentElement;
+      const key = panel.dataset.librarySectionKey;
+      subjectDraft.sectionFolds.set(key, !panel.open);
+      renderLibrary();
+      [...$('chapter-content').querySelectorAll('[data-library-section-key]')].find(item => item.dataset.librarySectionKey === key)?.querySelector(':scope > summary').focus({preventScroll:true});
+      return;
+    }
+    if (rememberChapterNotes(event, subjectDraft.openNotes)) return;
     if (!event.target.closest('#toggle-chapter') || !subjectDraft) return;
     const chapter = subjectDraft.subject.chapters.find((item) => item.id === subjectDraft.chapterId);
     const tasks = visibleTasks(chapter).filter((task) => !libraryTaskCompleted(task.id));
@@ -2113,19 +2077,19 @@
   $('plan-filter').addEventListener('change', () => { planPages.clear(); renderPlans(); });
   $('plan-phase-filter').addEventListener('change', event => {
     const subjectId = $('plan-filter').value;
-    planPhaseFilters.set(subjectId, event.target.value);
+    planChapterFilters.set(subjectId, event.target.value);
     planPages.set(studyPhaseKey(subjectId, event.target.value), 0);
     renderPlans();
   });
-  $('plan-subject').addEventListener('change', () => planChapterOptions());
+  $('plan-subject').addEventListener('change', () => { planChapterOptions(); planSectionOptions(); });
+  $('plan-chapter').addEventListener('change', () => planSectionOptions());
   $('new-plan-task').addEventListener('click', () => {
     const target = planTaskTarget();
     if (!actionBusy && target) editPlanTask(null, target.subjectId, target.chapterId);
   });
   $('new-plan-subject').addEventListener('click', () => {
     if (actionBusy || !$('plan-editor-panel').hidden) return;
-    $('plan-subject-name').value = '';
-    showPlanEditor('plan-subject-form', '新建学科', 'plan-subject-name');
+    editPlanSubject();
   });
   $('cancel-plan-edit').addEventListener('click', closePlanEditor);
   $('cancel-plan-chapter').addEventListener('click', closePlanEditor);
@@ -2135,9 +2099,14 @@
     event.preventDefault();
     if (!state || actionBusy) return;
     try {
-      const id = `custom-subject-${crypto.randomUUID()}`;
-      const catalogue = window.StudyStore.plan.updateSubject(planCatalogue, { id, name: $('plan-subject-name').value });
-      await savePlan(catalogue, '学科已创建。');
+      const original = subjectEditing;
+      if (original) {
+        const current = catalogue().subjects.get(original.id);
+        if (!current || current.name !== original.name || current.studyStage !== original.stage) throw new Error('该学科已在其他页面更新，请重新打开编辑。');
+      }
+      const id = original?.id || `custom-subject-${crypto.randomUUID()}`;
+      const nextCatalogue = window.StudyStore.plan.updateSubject(planCatalogue, { id, name: $('plan-subject-name').value, study_stage: $('plan-subject-stage').value });
+      await savePlan(nextCatalogue, original ? '学科属性已保存。' : '学科已创建。');
       $('plan-filter').value = id;
       $('plan-search').value = '';
       closePlanEditor();
@@ -2146,49 +2115,32 @@
   });
   $('plan-chapter-form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (!chapterDraft || actionBusy) return;
-    const { subjectId, id, original } = chapterDraft;
-    $('plan-message').textContent = '';
+    if (!sectionDraft || actionBusy) return;
+    const {subjectId, originalName} = sectionDraft;
+    const chapterId = $('plan-chapter-phase').value;
     try {
-      if (original) {
-        const current = planCatalogue.subjects.find(subject => subject.id === subjectId)?.chapters.find(chapter => chapter.id === id);
-        if (!current || current.title !== original.title || current.phase !== original.phase) {
-          throw new Error('该章节已在其他页面更新，请关闭编辑后重新打开。');
-        }
-      }
-      const phase = $('plan-chapter-phase').value;
-      if (!phase && !original) throw new Error('请选择所属的大章节。');
-      const nextCatalogue = window.StudyStore.plan.updateChapter(planCatalogue, {
-        id, subject_id: subjectId, title: $('plan-chapter-title').value, phase,
-      });
-      await savePlan(nextCatalogue, original ? '小章节已保存。' : '小章节已创建。');
+      const nextCatalogue = window.StudyStore.plan.updateSection(planCatalogue, {subject_id:subjectId,chapter_id:chapterId,name:$('plan-chapter-title').value,...(originalName !== undefined ? {original_name:originalName} : {})});
+      await savePlan(nextCatalogue, originalName ? '小章节已保存。' : '小章节已创建。');
       $('plan-filter').value = subjectId;
-      planPhaseFilters.set(subjectId, phase);
       $('plan-search').value = '';
-      const subject = catalogue().subjects.get(subjectId);
-      const key = studyPhaseKey(subjectId, phase);
-      const first = planRows(subject.chapters.filter(chapter => (chapter.phase || '') === phase), '').findIndex(row => row.chapter.id === id);
-      planFoldState.set(key, true);
-      planPages.set(key, Math.max(0, Math.floor(first / PLAN_PAGE_SIZE)));
       closePlanEditor();
-      $('plan-list').querySelector(`[data-board-chapter-id="${id}"] [data-board-action="new"]`)?.focus();
     } catch (error) { planError(error); }
   });
   $('plan-phase-form').addEventListener('submit', async event => {
     event.preventDefault();
-    if (!phaseSubjectId || actionBusy) return;
-    const subjectId = phaseSubjectId;
-    const name = $('plan-phase-name').value.trim();
-    $('plan-message').textContent = '';
+    if (!chapterDraft || actionBusy) return;
+    const {subjectId,id,original} = chapterDraft;
     try {
-      const catalogue = window.StudyStore.plan.addPhase(planCatalogue, { subject_id: subjectId, name });
-      await savePlan(catalogue, '大章节已创建。');
+      if (original) {
+        const current = catalogue().subjects.get(subjectId)?.chapters.find(chapter => chapter.id === id);
+        if (!current || current.title !== original.title || current.phase !== original.phase) throw new Error('该大章节已在其他页面更新，请重新打开编辑。');
+      }
+      const nextCatalogue = window.StudyStore.plan.updateChapter(planCatalogue, {id,subject_id:subjectId,title:$('plan-phase-name').value,phase:original?.phase || ''});
+      await savePlan(nextCatalogue, original ? '大章节已保存。' : '大章节已创建。');
       $('plan-filter').value = subjectId;
-      planPhaseFilters.set(subjectId, name);
-      planFoldState.set(studyPhaseKey(subjectId, name), true);
+      planChapterFilters.set(subjectId, id);
       $('plan-search').value = '';
       closePlanEditor();
-      $('plan-list').querySelector('[data-board-action="new-chapter"]')?.focus();
     } catch (error) { planError(error); }
   });
   $('confirm-plan-delete').addEventListener('click', async () => {
@@ -2202,7 +2154,7 @@
       const phaseFilter = $('plan-phase-filter');
       const filter = (payload.chapter_id || payload.phase) && !phaseFilter.disabled ? phaseFilter : $('plan-filter');
       filter.focus({ preventScroll: true });
-      showToast(payload.phase ? '大章节已删除。' : payload.chapter_id ? '小章节已删除。' : '任务已删除。');
+      showToast(payload.phase || payload.chapter_id ? '大章节已删除。' : '任务已删除。');
     } catch (error) {
       if ($('plan-delete-dialog').open) $('plan-delete-error').textContent = error.message;
       else planError(error);
@@ -2227,6 +2179,7 @@
     const task = {
       ...newPlanTask($('plan-subject').value, $('plan-task-title').value, $('plan-detail').value),
       chapter_id: $('plan-chapter').value,
+      section_name: $('plan-section').value,
       estimated_minutes: $('plan-estimated').value === '' ? null : $('plan-estimated').valueAsNumber,
       task_mode: $('plan-task-mode').value,
     };
@@ -2235,7 +2188,7 @@
       if (planEditing && !original) throw new Error('该任务已删除，请取消编辑。');
       if (original && planTaskFingerprint(original) !== planEditBaseline) throw new Error('该任务已在其他页面更新，请取消编辑后重新打开。');
       if (task.estimated_minutes !== null && (!Number.isFinite(task.estimated_minutes) || task.estimated_minutes < 0 || task.estimated_minutes > 525600)) throw new Error('请填写有效的计划分钟数。');
-      if (!task.chapter_id) throw new Error('请选择小章节。');
+      if (!task.chapter_id) throw new Error('请选择大章节。');
       const entry = { ...task, task_id: planEditing || task.task_id };
       const modeTaskId = original && (original.task_mode || 'single-day') !== entry.task_mode ? entry.task_id : undefined;
       await savePlan(window.StudyStore.plan.update(planCatalogue, entry), '计划任务已保存。', modeTaskId);
@@ -2245,48 +2198,47 @@
   });
   $('plan-list').addEventListener('click', event => {
     if (!state || actionBusy) return;
-    const summary = event.target.closest('.plan-phase-panel > summary');
-    if (summary) {
+    const chapterSummary = event.target.closest('.plan-chapter-panel > summary');
+    const sectionSummary = event.target.closest('.plan-section-panel > summary');
+    if (chapterSummary || sectionSummary) {
       event.preventDefault();
-      const panel = summary.parentElement;
-      const key = panel.dataset.phaseKey;
+      const panel = (chapterSummary || sectionSummary).parentElement;
+      const attribute = chapterSummary ? 'planChapterKey' : 'planSectionKey';
+      const key = panel.dataset[attribute];
+      const folds = chapterSummary ? planFoldState : planSectionFolds;
       const top = panel.closest('.plan-column-cards').scrollTop;
-      planFoldState.set(key, !panel.open);
+      folds.set(key, !panel.open);
       renderPlans();
-      const fresh = phasePanelIn($('plan-list'), key);
+      const selector = chapterSummary ? '[data-plan-chapter-key]' : '[data-plan-section-key]';
+      const fresh = [...$('plan-list').querySelectorAll(selector)].find(item => item.dataset[attribute] === key);
       if (fresh) {
         fresh.closest('.plan-column-cards').scrollTop = top;
-        fresh.querySelector('summary').focus({ preventScroll: true });
+        fresh.querySelector(':scope > summary').focus({preventScroll:true});
       }
       return;
     }
-    if (rememberChapterNotes(event, planClosedNotes)) return;
+    if (rememberChapterNotes(event, planOpenNotes)) return;
     if (!$('plan-editor-panel').hidden) return;
     const columnButton = event.target.closest('[data-board-action]');
     if (columnButton) {
       const subjectId = columnButton.closest('[data-board-subject]').dataset.boardSubject;
       const action = columnButton.dataset.boardAction;
       const subject = catalogue().subjects.get(subjectId);
-      const panel = columnButton.closest('[data-phase-key]');
+      const panel = columnButton.closest('[data-plan-chapter-key]');
       const chapterId = columnButton.closest('[data-board-chapter-id]')?.dataset.boardChapterId;
-      if (action === 'new') editPlanTask(null, subjectId, chapterId);
-      else if (action === 'new-chapter') editPlanChapter(subject, null, panel.dataset.studyPhase);
-      else if (action === 'new-phase') {
-        phaseSubjectId = subjectId;
-        $('plan-phase-name').value = '';
-        showPlanEditor('plan-phase-form', `新建大章节 · ${subject.name}`, 'plan-phase-name');
-      } else if (action === 'delete-phase') {
-        const phase = panel.dataset.studyPhase;
-        if (!phase) return;
-        const count = subject.chapters.filter(item => item.phase === phase).reduce((sum, item) => sum + item.tasks.length, 0);
-        confirmPlanDelete({ subject_id: subjectId, phase }, phase, count);
-      } else if (action === 'rename-chapter' || action === 'delete-chapter') {
-        const chapter = subject.chapters.find(item => item.id === chapterId);
+      const chapter = subject.chapters.find(item => item.id === chapterId);
+      const sectionName = columnButton.closest('[data-board-section-name]')?.dataset.boardSectionName;
+      if (action === 'new') editPlanTask(null, subjectId, chapterId, sectionName || '');
+      else if (action === 'new-chapter' && chapter) editPlanSection(subject, chapter);
+      else if (action === 'rename-section' && chapter && sectionName) editPlanSection(subject, chapter, sectionName);
+      else if (action === 'edit-subject') editPlanSubject(subject);
+      else if (action === 'new-phase') editPlanChapter(subject);
+      else if (action === 'rename-chapter' || action === 'delete-chapter') {
         if (!chapter) return;
         if (action === 'delete-chapter') confirmPlanDelete({ subject_id: subjectId, chapter_id: chapterId }, chapter.title, chapter.tasks.length);
         else if (chapter.id.startsWith('custom-chapter-')) editPlanChapter(subject, chapter);
       } else if (action === 'next' || action === 'previous') {
-        const key = panel.dataset.phaseKey;
+        const key = panel.dataset.planChapterKey;
         planPages.set(key, (planPages.get(key) || 0) + (action === 'next' ? 1 : -1));
         renderPlans();
       }
@@ -2308,8 +2260,6 @@
       const chapter = catalogue().chapters.get(task.chapter_id);
       const remarks = subject.supportsLearningInfo ? subject.taskNotes(task, chapter).join('\n') : task.remarks || '';
       state.assignments = [...state.assignments, { ...task, ...subject.learningInfo(task), remarks, subject_name: subject.name, task_mode: taskMode(task), done: false }];
-      expandedSubjects.add(task.subject_id);
-      expandedDailyPhases.add(studyPhaseKey(subject.id, assignedChapter(subject, task)?.phase || ''));
       changed();
       renderPlans();
       flushAutosave().then(() => showToast('已加入今日清单。')).catch(planError);
@@ -2468,7 +2418,21 @@
     const button = event.target.closest('[data-history-date]');
     if (button) selectHistoryDate(button.dataset.historyDate);
   });
-  $('history-content').addEventListener('click', (event) => { if (event.target.closest('#retry-history') && historyDate) selectHistoryDate(historyDate); });
+  $('history-content').addEventListener('click', event => {
+    if (event.target.closest('#retry-history') && historyDate) { selectHistoryDate(historyDate); return; }
+    if (!historyRecord) return;
+    const chapterSummary = event.target.closest('.daily-chapter-summary');
+    const sectionSummary = event.target.closest('.daily-subsection-summary');
+    if (!chapterSummary && !sectionSummary) return;
+    event.preventDefault();
+    const panel = (chapterSummary || sectionSummary).parentElement;
+    const key = chapterSummary ? panel.dataset.dailyChapterKey : panel.dataset.dailySubsectionKey;
+    const expanded = chapterSummary ? expandedDailyChapters : expandedDailySections;
+    if (panel.open) expanded.delete(key); else expanded.add(key);
+    const top = $('history-content').scrollTop;
+    renderHistoryRecord(historyRecord);
+    $('history-content').scrollTop = top;
+  });
   $('export-button').addEventListener('click', () => exportDay(state.date, true));
   $('export-history-button').addEventListener('click', () => { if (historyDate) exportDay(historyDate, historyDate === state.date); });
   $('retry-button').addEventListener('click', async () => {

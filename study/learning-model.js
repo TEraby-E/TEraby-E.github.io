@@ -13,6 +13,10 @@
       this.name = data.name;
       this.chapters = data.chapters || [];
       this.declaredPhases = Array.isArray(data.phases) ? data.phases : [];
+      this.studyStage = data.study_stage ?? this.phases[0] ?? '';
+    }
+    chapterSections(chapter) {
+      return [...new Set([...(chapter.sections || []), ...chapter.tasks.map(task => this.learningInfo(task).section_name || '')])];
     }
     get supportsLearningInfo() { return false; }
     get phases() { return [...new Set([...this.declaredPhases, ...this.chapters.map(chapter => chapter.phase)].filter(Boolean))]; }

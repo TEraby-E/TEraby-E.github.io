@@ -238,7 +238,9 @@ test('compact daily, library and history cards keep the learning details and not
     assert(card.includes('小题考频：15'));
     assert(card.includes('大题考频：2'));
     assert(!card.includes('参考：'));
-    assert(card.includes('class=\"card-notes\" open'));
+    assert(card.includes('class="card-notes"'));
+    assert(!/<details class="card-notes"[^>]*\bopen\b/.test(card));
+    assert(card.includes('任务时间：'));
   }
   assert(!context.cards[0].includes('card-time-cell is-actual'));
   assert(context.cards[0].includes('data-action="record-actual"'));

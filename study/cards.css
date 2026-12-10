@@ -1167,6 +1167,30 @@ details[open]>:is(.plan-phase-summary,.study-phase-summary)>.icon{transform:rota
 .library-phase-chapters{display:grid;gap:3px;min-width:0;padding:4px}
 .library-modal .library-phase-chapters .chapter-button{min-width:0;margin:0}
 .library-phase-chapters .chapter-button>span:first-child{min-width:0;overflow-wrap:anywhere}
+/* Subject properties and the direct chapter → subsection hierarchy. */
+.subject-property{display:inline-flex;align-items:center;max-width:100%;margin-inline-start:5px;padding:2px 6px;border:1px solid var(--surface-border);border-radius:4px;background:var(--surface-selected);color:var(--surface-muted);font-size:11px;font-weight:400;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
+.learning-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%;font-weight:400;text-align:left;white-space:normal}
+.learning-tags>span{display:inline-block;max-width:100%;padding:2px 5px;border:1px solid var(--surface-border);border-radius:4px;background:var(--surface-panel);color:var(--surface-muted);font-size:11px;line-height:1.55;overflow-wrap:anywhere}
+.daily-chapters{display:grid;gap:8px;min-width:0}
+.daily-chapter-content,.plan-chapter-content{display:grid;gap:8px;min-width:0;padding:8px}
+.daily-chapter-group>.daily-chapter-summary,.daily-subsection-group>.daily-subsection-summary,:is(.plan-chapter-panel,.plan-section-panel,.library-chapter-panel,.library-section-panel)>summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:5px 8px;min-width:0;padding:8px;list-style:none;color:var(--surface-ink);cursor:pointer}
+:is(.daily-chapter-summary,.daily-subsection-summary,.plan-chapter-panel>summary,.plan-section-panel>summary,.library-chapter-panel>summary,.library-section-panel>summary)>.chapter-title{grid-column:1;grid-row:1;min-width:0;font-weight:650;overflow-wrap:anywhere}
+:is(.daily-chapter-summary,.daily-subsection-summary,.plan-chapter-panel>summary,.plan-section-panel>summary,.library-chapter-panel>summary,.library-section-panel>summary)>.learning-tags{grid-column:1/-1;grid-row:2}
+:is(.daily-chapter-summary,.daily-subsection-summary,.plan-chapter-panel>summary,.plan-section-panel>summary,.library-chapter-panel>summary,.library-section-panel>summary)>.icon{grid-column:2;grid-row:1;width:13px;height:13px}
+:is(.plan-chapter-panel,.plan-section-panel,.library-chapter-panel,.library-section-panel){min-width:0;border:1px solid var(--surface-border);border-radius:7px;background:#fcf8ef}
+:is(.plan-section-panel,.library-section-panel){background:#fffefa}
+:is(.plan-chapter-panel,.plan-section-panel,.library-chapter-panel,.library-section-panel)>summary::-webkit-details-marker{display:none}
+:is(.plan-chapter-panel,.plan-section-panel,.library-chapter-panel,.library-section-panel)>summary:focus-visible{outline:2px solid var(--button-ink);outline-offset:-2px}
+:is(.plan-chapter-panel,.plan-section-panel,.library-chapter-panel,.library-section-panel)[open]>summary{background:var(--surface-selected);border-bottom:1px solid var(--surface-border)}
+:is(.plan-chapter-panel,.plan-section-panel,.library-chapter-panel,.library-section-panel)[open]>summary>.icon{transform:rotate(90deg)}
+:is(.plan-chapter-panel,.library-chapter-panel)>summary>span:not(.chapter-title):not(.learning-tags){font-size:11px;color:var(--surface-muted)}
+.library-chapter-panel+.library-chapter-panel,.library-section-panel+.library-section-panel{margin-top:8px}
+.library-section-panel>.library-tasks{padding:8px}
+.plan-section-panel>.plan-chapter-cards{padding:8px}
+.plan-column-heading,.plan-column-context,.plan-column-actions{flex-wrap:wrap}
+.plan-card>.learning-tags{margin-top:6px}
+.daily-chapter-content>[data-action=choose-chapter]{justify-self:end}
+.plan-chapter-panel.is-drop-target{outline:2px solid var(--surface-focus);outline-offset:1px}
 .plan-chapter-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
 .plan-card{display:flex;flex-direction:column;min-width:0;padding:9px 11px;border:1px solid var(--surface-border);border-radius:8px;background:#fffefa;box-shadow:0 2px 5px #5147380d}
 .plan-card[draggable=true]{cursor:grab}

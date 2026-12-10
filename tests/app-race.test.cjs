@@ -62,7 +62,8 @@ function createApp(initial = day(1, [task('existing', '已经安排的任务')])
     library = fixtureLibrary.subjects;
     if (fixtureExpanded) {
       expandedSubjects.add('english');
-      expandedDailyPhases.add(studyPhaseKey('english', ''));
+      expandedDailyChapters.add(studyPhaseKey('english', 'fixture'));
+      expandedDailySections.add(studyPhaseKey('english', 'fixture::未分小节'));
     }
     renderDay();
     globalThis.fixtureApp = {

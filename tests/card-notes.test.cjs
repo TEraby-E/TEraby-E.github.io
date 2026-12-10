@@ -27,7 +27,12 @@ for (const id of ['ds', 'co', 'os', 'cn']) {
       applyCatalogue(raw);
       const subject = library[0], chapter = subject.chapters[0];
       state = normaliseState({date:'2026-12-09', revision:1, assignments:chapter.tasks.map(task => ({...task, task_id:task.id, subject_id:subject.id, chapter_id:chapter.id, chapter_title:chapter.title, done:false}))});
-      expandedDailyPhases.add(studyPhaseKey(subject.id, '基础'));
+      expandedDailyChapters.add(studyPhaseKey(subject.id, chapter.id));
+      planFoldState.set(studyPhaseKey(subject.id, chapter.id), true);
+      for (const name of subject.chapterSections(chapter)) {
+        expandedDailySections.add(studyPhaseKey(subject.id, chapter.id + '::' + (name || '未分小节')));
+        planSectionFolds.set(studyPhaseKey(studyPhaseKey(subject.id, chapter.id), name), true);
+      }
       globalThis.result = {
         daily: dailyPhasesMarkup(subject, state.assignments),
         picker: chapter.tasks.map(task => new LibraryTaskCardView(task, {compact:true,grouped:true}).render()),

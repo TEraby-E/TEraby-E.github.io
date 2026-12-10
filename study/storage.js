@@ -100,6 +100,7 @@
     for (const subject of library.subjects) {
       if (!isSubjectId(subject?.id) || index.subjects.has(subject.id) || !isSubjectName(subject.name) ||
           !Array.isArray(subject.chapters)) throw new StoreError('章节任务库的科目不正确或重复。');
+      if (Object.hasOwn(subject, 'study_stage') && (typeof subject.study_stage !== 'string' || subject.study_stage.length > 200)) throw new StoreError('学科性质最多填写 200 个字符。');
       if (Object.hasOwn(subject, 'phases') && (!Array.isArray(subject.phases) ||
           subject.phases.some(phase => !isPhaseName(phase)) ||
           new Set(subject.phases).size !== subject.phases.length)) throw new StoreError('大章名称格式不正确或重复。');
@@ -110,6 +111,7 @@
       index.subjectModels.set(subject.id, subjectModel);
       for (const chapter of subject.chapters) {
         if (typeof chapter?.id !== 'string' || !Array.isArray(chapter.tasks)) throw new StoreError('章节任务库的章节不正确。');
+        if (Object.hasOwn(chapter, 'sections') && (!Array.isArray(chapter.sections) || chapter.sections.length > 1000 || chapter.sections.some(name => typeof name !== 'string' || !name.trim() || name.length > 400) || new Set(chapter.sections).size !== chapter.sections.length)) throw new StoreError('小章节名称格式不正确或重复。');
         for (const task of chapter.tasks) {
           if (typeof task?.id !== 'string' || index.has(task.id)) throw new StoreError('章节任务库含有重复或无效任务。');
           index.set(task.id, { subject, chapter, task, section: subjectModel.sectionFor(task) });
@@ -273,16 +275,42 @@
     return subject;
   }
 
-  function updatePlanSubject(catalogue, { id, name }) {
-    if (!isCustomSubject(id)) throw new StoreError('请选择自定义学科。');
+  function updatePlanSubject(catalogue, { id, name, study_stage }) {
+    if (!isSubjectId(id) || (!isCustomSubject(id) && !catalogue.subjects.some(subject => subject.id === id))) throw new StoreError('请选择有效的学科。');
     const title = typeof name === 'string' ? name.trim() : '';
     if (!isSubjectName(title)) throw new StoreError('请填写有效的学科名称。');
+    if (study_stage !== undefined && (typeof study_stage !== 'string' || study_stage.length > 200)) throw new StoreError('学科性质最多填写 200 个字符。');
     const next = copy(catalogue);
     if (next.subjects.some(subject => subject.id !== id && subject.name.trim() === title)) throw new StoreError('已有同名学科。');
     const subject = next.subjects.find(item => item.id === id);
-    if (subject) subject.name = title;
-    else next.subjects.push({ id, name: title, chapters: [] });
+    if (subject) {
+      subject.name = title;
+      if (study_stage !== undefined) subject.study_stage = study_stage.trim();
+    } else next.subjects.push({ id, name: title, study_stage: (study_stage ?? '基础一轮').trim(), chapters: [] });
     if (next.metadata && Object.hasOwn(next.metadata, 'subject_count')) next.metadata.subject_count = next.subjects.length;
+    return validateCatalogue(next);
+  }
+
+  function updatePlanSection(catalogue, { subject_id, chapter_id, name, original_name }) {
+    const title = typeof name === 'string' ? name.trim() : '';
+    if (!title || title.length > 400) throw new StoreError('请填写有效的小章节名称。');
+    const next = copy(catalogue);
+    const subject = planSubject(next, subject_id);
+    const chapter = subject.chapters.find(item => item.id === chapter_id);
+    if (!chapter) throw new StoreError('这个大章节已不存在，请重新选择。');
+    const model = models().createSubject(subject);
+    const names = model.chapterSections(chapter).filter(Boolean);
+    if (original_name !== undefined && !names.includes(original_name)) throw new StoreError('这个小章节已不存在，请重新选择。');
+    if (title !== original_name && names.includes(title)) throw new StoreError('该大章节已有同名小章节。');
+    chapter.sections = [...new Set([...names.filter(value => value !== original_name), title])];
+    if (original_name !== undefined) {
+      for (const task of chapter.tasks) if (model.learningInfo(task).section_name === original_name) Object.assign(task, model.learningInfo(task), {section_name:title});
+    }
+    subject.sections ||= {};
+    if (!Object.hasOwn(subject.sections, title)) subject.sections[title] = {
+      ...(original_name && subject.sections[original_name] ? copy(subject.sections[original_name]) : {}),
+      learning_tasks: chapter.tasks.filter(task => task.section_name === title).map(task => task.id),
+    };
     return validateCatalogue(next);
   }
 
@@ -348,6 +376,7 @@
       if (!chapter) { chapter = { id: `personal-${subject.id}`, title: '我的任务', phase: '', tasks: [] }; subject.chapters.push(chapter); }
     }
     const task = { ...definition, id: entry.task_id, title: entry.title.trim(), detail: entry.detail || '', task_mode: entry.task_mode || definition?.task_mode || 'single-day' };
+    if (Object.hasOwn(entry, 'section_name')) task.section_name = entry.section_name;
     if (Object.hasOwn(entry, 'estimated_minutes')) {
       task.estimated_minutes = entry.estimated_minutes;
       if (entry.estimated_minutes !== definition?.estimated_minutes) task.estimated_source = entry.estimated_minutes === null ? '' : '用户计划';
@@ -361,6 +390,7 @@
     if (entry.chapter_id && !planSubject(catalogue, entry.subject_id).chapters.some(chapter => chapter.id === entry.chapter_id)) {
       throw new StoreError('这个章节已不存在，请重新选择。');
     }
+    if (Object.hasOwn(entry, 'section_name') && (typeof entry.section_name !== 'string' || entry.section_name.length > 400)) throw new StoreError('小章节名称格式不正确。');
     return validateCatalogue(putPlanTask(copy(catalogue), entry));
   }
 
@@ -390,6 +420,7 @@
         next.subjects.push(target);
         subjects.set(target.id, target);
       }
+      if (!Object.hasOwn(target, 'study_stage') && Object.hasOwn(subject, 'study_stage')) target.study_stage = subject.study_stage;
       if (subject.phases?.length) {
         const phases = models().createSubject(target).phases.filter(isPhaseName);
         target.phases = [...new Set([...phases, ...subject.phases])];
@@ -397,9 +428,10 @@
       for (const chapter of subject.chapters) {
         const tasks = chapter.tasks.filter(task => !ids.has(task.id) && !retired.has(task.id));
         tasks.forEach(task => ids.add(task.id));
-        if (!tasks.length && !isCustomChapter(chapter.id)) continue;
+        if (!tasks.length && !isCustomChapter(chapter.id) && !chapter.sections?.length) continue;
         let destination = target.chapters.find(item => item.id === chapter.id);
         if (!destination) { destination = { ...copy(chapter), tasks: [] }; target.chapters.push(destination); }
+        if (chapter.sections?.length) destination.sections = [...new Set([...(destination.sections || []), ...chapter.sections])];
         destination.tasks.push(...copy(tasks));
       }
       if (subject.sections) target.sections = { ...copy(subject.sections), ...(target.sections || {}) };
@@ -1121,6 +1153,10 @@
           const index = libraryIndex(catalogue);
           const phases = Object.fromEntries(Object.entries(record.subject_phases || {}).flatMap(([id, phase]) =>
             index.subjects.has(id) ? [[id, index.subjectPhases.get(id).has(phase) ? phase : '']] : []));
+          for (const subject of catalogue.subjects) {
+            const previousSubject = previous?.subjects.find(item => item.id === subject.id);
+            if (subject.study_stage !== previousSubject?.study_stage && index.subjectPhases.get(subject.id).has(subject.study_stage)) phases[subject.id] = subject.study_stage;
+          }
           const next = { ...record, plan_library: catalogue, plan_customized: true, plan_tasks: [], subject_phases: phases, revision: record.revision + 1 };
           if (Object.hasOwn(payload, 'mode_task_id')) {
             const id = payload.mode_task_id;
@@ -1217,6 +1253,7 @@
     update: updatePlan,
     remove: removePlanTask,
     updateSubject: updatePlanSubject,
+    updateSection: updatePlanSection,
     addPhase: addPlanPhase,
     updateChapter: updatePlanChapter,
     merge: mergeCatalogues,

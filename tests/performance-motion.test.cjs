@@ -63,7 +63,7 @@ test('reduced motion switches subject content immediately without creating anima
   assert.equal(f.built(),1);
 });
 
-test('collapsed subjects and phases create no detail cards; opening a phase renders only its tasks',()=>{
+test('collapsed subjects and chapters create no detail cards; opening one subsection renders only its tasks',()=>{
   const tasks=raw.subjects.flatMap(s=>s.chapters.flatMap(c=>c.tasks.map(t=>({...t,task_id:t.id,subject_id:s.id,done:false}))).slice(0,13)).slice(0,100);
   const context=vm.createContext({raw,tasks,window:{StudyModels:models,StudyTime:time}});
   vm.runInContext(prefix+`
@@ -75,7 +75,8 @@ test('collapsed subjects and phases create no detail cards; opening a phase rend
     globalThis.progressB=subjectProgress(first);
     expandedSubjects.add(first.id);
     globalThis.phaseClosed=subjectGroupsMarkup(state.assignments);
-    expandedDailyPhases.add(studyPhaseKey(first.id, first.chapters[0].phase));
+    expandedDailyChapters.add(studyPhaseKey(first.id, first.chapters[0].id));
+    expandedDailySections.add(studyPhaseKey(first.id, first.chapters[0].id + '::未分小节'));
     globalThis.opened=subjectGroupsMarkup(state.assignments);
     state.assignments[0].done=true;
     changeVersion++;
@@ -83,9 +84,10 @@ test('collapsed subjects and phases create no detail cards; opening a phase rend
   })();`,context);
   assert(!context.closed.includes('data-card-key'));
   assert(Buffer.byteLength(context.closed)<20000);
-  assert(context.phaseClosed.includes('class="daily-phase-panel"'));
+  assert(context.phaseClosed.includes('class="daily-chapter-group"'));
+  assert(!context.phaseClosed.includes('class="daily-phase-panel"'));
   assert(!context.phaseClosed.includes('data-card-key'));
-  assert.equal((context.opened.match(/data-card-key/g)||[]).length,13);
+  assert.equal((context.opened.match(/data-card-key/g)||[]).length,raw.subjects[0].chapters[0].tasks.length);
   assert.equal(context.progressA,context.progressB);
   assert.notEqual(context.progressA,context.progressC);
   assert(context.progressC.completedMinutes>context.progressA.completedMinutes);
