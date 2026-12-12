@@ -17,17 +17,17 @@ const raw = {version:3,subjects:[{id:'ds',name:'数据结构',study_stage:'基�
   {id:'b',title:'共享练习',estimated_minutes:20,estimate_group:'shared'},
 ]},{id:'chapter-b',title:'第二章 练习',phase:'第二轮',tasks:[{id:'c',title:'第二轮任务',estimated_minutes:0}]}]}]};
 
-function appFixture() {
+function appFixture({pending = false} = {}) {
   const nodes = new Map();
   const element = id => {
     if (!nodes.has(id)) nodes.set(id,{id,innerHTML:'',value:'',hidden:true,open:false,dataset:{},style:{},
       querySelectorAll:()=>[],querySelector:()=>null,contains:()=>false,setAttribute(){},classList:{toggle(){}},append(){}});
     return nodes.get(id);
   };
-  const context = vm.createContext({raw,document:{getElementById:element,querySelectorAll:()=>[],querySelector:()=>null,activeElement:null,body:{append(){}}},window:{StudyModels:models,StudyTime:time,StudyStore:store,clearTimeout(){},setTimeout(){return 0;}}});
+  const context = vm.createContext({raw,pending,document:{getElementById:element,querySelectorAll:()=>[],querySelector:()=>null,activeElement:null,body:{append(){}}},window:{StudyModels:models,StudyTime:time,StudyStore:store,clearTimeout(){},setTimeout(){return 0;}}});
   vm.runInContext(prefix+`
     applyCatalogue(raw);
-    state=normaliseState({date:'2026-12-10',revision:1,assignments:library[0].chapters.flatMap(chapter=>chapter.tasks.map(task=>({...task,task_id:task.id,subject_id:'ds',chapter_id:chapter.id,chapter_title:chapter.title,done:task.id!=='c',actual_minutes:task.id!=='c'?7:null})))});
+    state=normaliseState({date:'2026-12-10',revision:1,assignments:library[0].chapters.flatMap(chapter=>chapter.tasks.map(task=>({...task,task_id:task.id,subject_id:'ds',chapter_id:chapter.id,chapter_title:chapter.title,done:!pending&&task.id!=='c',actual_minutes:!pending&&task.id!=='c'?7:null})))});
     globalThis.render={
       day:()=>subjectGroupsMarkup(state.assignments),
       expandSubject:()=>expandedSubjects.add('ds'),
@@ -125,7 +125,7 @@ test('history uses the same collapsed chapter hierarchy without changing recorde
 });
 
 test('daily hierarchy is subject → large chapter → small chapter; every level defaults closed',()=>{
-  const f=appFixture();
+  const f=appFixture({pending:true});
   const closed=f.render.day();
   assert.match(closed,/class="subject-property">基础一轮/);
   assert.match(closed,/aria-expanded="false"/);
@@ -148,7 +148,7 @@ test('daily hierarchy is subject → large chapter → small chapter; every leve
   assert.match(cards,/难度：☆☆/);
   assert.match(cards,/小题考频：8/);
   assert.match(cards,/大题考频：0/);
-  assert.match(cards,/实际用时：7分钟/);
+  assert.doesNotMatch(cards,/实际用时：/);
 });
 
 test('chapter tags count shared source time only once and retain zero frequency',()=>{

@@ -57,7 +57,9 @@ function fixture({ multi = true, actual = null, shared = false, withoutSnapshotE
       undoLast: () => {new LearningTask(state.assignments[0]).undoLastCheckin(); changeVersion++;},
       undoAll: () => undoCompletion([state.assignments[0]]),
       sharedOverflow: () => Object.assign(state.assignments[1], {done:true,actual_minutes:525600,checkin_segments:[525600]}),
-      markSingle: () => new LearningTask(state.assignments[0]).setCompleted(true)
+      markSingle: () => new LearningTask(state.assignments[0]).setCompleted(true),
+      setRow: (index, update) => {Object.assign(state.assignments[index], update);changeVersion++;},
+      batch: () => openCompletion(state.assignments.map(task=>task.task_id), 'batch')
     };
   })();`, context);
   return { flow: context.flow, snapshot: () => JSON.parse(context.flow.snapshot()), element,
@@ -135,6 +137,47 @@ test('fresh unsaved selections recover the default actual input from their canon
   assert.equal(f.element('completion-fields').inputs.find(input => input.dataset.completionIndex !== undefined).value, '60');
   assert.equal(models.defaultActualInput([{ done:true, actual_minutes:0, estimated_minutes:60 }]), '0');
   assert.equal(models.defaultActualInput([{ estimated_minutes:null }]), '');
+});
+
+test('chapter batches preserve already-checked-in shared single-day and multi-day rows', async () => {
+  for (const multi of [false,true]) {
+    const f=fixture({shared:true,multi});
+    f.flow.setRow(1,{done:true,actual_minutes:23,...(multi?{checkin_segments:[23]}:{})});
+    const old=structuredClone(f.snapshot().assignments[1]);
+    f.flow.batch();
+    assert.equal(f.element('completion-fields').inputs.filter(input=>input.dataset.completionIndex!==undefined).length,1);
+    assert.match(f.element('completion-title').textContent,/1 项任务/);
+    f.minutes(0); await f.flow.save();
+    assert.equal(f.snapshot().assignments[0].done,true);
+    assert.equal(f.snapshot().assignments[0].actual_minutes,0);
+    assert.deepEqual(f.snapshot().assignments[1],old);
+    assert.equal(f.flow.completed(),!multi);
+    f.element('completion-dialog').open=false;
+    f.flow.batch();
+    assert.equal(f.element('completion-dialog').open,false,'repeat batch must not overwrite or append again');
+  }
+});
+
+test('chapter batches validate every input and reject a stale draft before mutation', async () => {
+  const f=fixture({multi:false});
+  f.flow.batch(); const before=f.snapshot();
+  f.minutes(-1); await f.flow.save();
+  assert.deepEqual(f.snapshot(),before);
+  assert.equal(f.element('completion-error').hidden,false);
+  f.minutes(4);f.flow.setRow(0,{title:'已变更任务'});
+  const changed=f.snapshot();await f.flow.save();
+  assert.deepEqual(f.snapshot(),changed);
+  assert.equal(f.element('completion-dialog').open,false);
+});
+
+test('chapter batches share one time input per unchecked shared task and retain multi-day finish behavior', async () => {
+  const f=fixture({shared:true});
+  f.flow.batch();
+  assert.equal(f.element('completion-fields').inputs.filter(input=>input.dataset.completionIndex!==undefined).length,1);
+  f.minutes(12.5);f.finish(true);await f.flow.save();
+  assert.equal(f.flow.completed(),true);
+  for (const task of f.snapshot().assignments) assert.deepEqual(task.checkin_segments,[12.5]);
+  assert.equal(time.summarizeActual(f.snapshot().assignments).actualMinutes,12.5);
 });
 
 test('segments survive archiving and backup validation while the next day starts without old segments', () => {

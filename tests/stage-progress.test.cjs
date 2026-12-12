@@ -111,6 +111,9 @@ test('daily progress stays visible with expanded subjects and exports do not rep
   assert(!context.image.includes('completed-group'));
   assert(context.image.includes('data-card-key="history:short"'));
   assert(context.todayImage.includes('data-card-key="daily:short"'));
+  assert(context.todayImage.includes('completed-group-count">1</span>'));
+  assert(context.opened.includes('completed-group-count">1</span>'));
+  assert(!context.opened.includes('data-card-key="daily:short"'));
 });
 
 test('task picker shows shared stage progress without daily tasks and keeps phase caches separate from search and selection', () => {

@@ -59,6 +59,7 @@
   const expandedDailyChapters = new Set();
   const expandedDailySections = new Set();
   const openDailyNotes = new Set();
+  const expandedDailyCompleted = new Set();
   const studyPhaseKey = (subjectId, phase) => JSON.stringify([subjectId, phase]);
   const recordStore = () => cloudAccount?.store || window.StudyStore;
 
@@ -181,8 +182,11 @@
     return state && assignments === state.assignments ? currentIndex().bySubject.get(id) || [] : assignments.filter((assignment) => assignment.subject_id === id);
   }
 
-  function chapterLine(assignment, className) {
-    const chapterTitle = String(assignment.section_name || canonicalTask(assignment)?.section_name || assignment.chapter_title || catalogue().chapters.get(assignment.chapter_id)?.title || '').trim();
+  function chapterLine(assignment, className, fullContext = false) {
+    const definition = catalogue().tasks.get(assignment.task_id || assignment.id);
+    const section = assignment.section_name || (fullContext ? definition?.subject.learningInfo(assignment).section_name : canonicalTask(assignment)?.section_name) || '';
+    const chapter = assignment.chapter_title || catalogue().chapters.get(assignment.chapter_id)?.title || (fullContext ? definition?.chapter.title : '') || '';
+    const chapterTitle = String(fullContext ? [...new Set([chapter, section].filter(Boolean))].join(' · ') : section || chapter).trim();
     if (!chapterTitle || String(assignment.title || '').includes(chapterTitle)) return '';
     return `<span class="${className}">${escape(chapterTitle)}</span>`;
   }
@@ -214,7 +218,7 @@
 
   function expandedCompletionTasks(tasks, mode = 'complete') {
     const keys = new Set(tasks.map(completionKey));
-    return state.assignments.filter((task) => keys.has(completionKey(task)) && (mode !== 'edit' || task.done));
+    return state.assignments.filter(task => keys.has(completionKey(task)) && (mode !== 'edit' || task.done) && (mode !== 'batch' || batchCheckinEligible(task)));
   }
 
   function completionInitial(rows, multi) {
@@ -223,7 +227,7 @@
 
   function openCompletion(taskIds, mode = 'complete') {
     if (!state || actionBusy) return;
-    const requested = state.assignments.filter(task => taskIds.includes(task.task_id) && (mode === 'status' || (taskMode(task) === 'multi-day' ? !new LearningTask(task).completed : mode === 'edit' ? task.done : !task.done)));
+    const requested = state.assignments.filter(task => taskIds.includes(task.task_id) && (mode === 'batch' ? batchCheckinEligible(task) : mode === 'status' || (taskMode(task) === 'multi-day' ? !new LearningTask(task).completed : mode === 'edit' ? task.done : !task.done)));
     if (!requested.length) return;
     const tasks = expandedCompletionTasks(requested, mode);
     const groups = new Map();
@@ -234,8 +238,8 @@
     });
     const entries = [...groups.values()].map(rows => ({ taskIds: rows.map(task => task.task_id), rows, multi: taskMode(rows[0]) === 'multi-day', statusOnly: mode === 'status' }));
     completionDraft = { date: state.date, version: changeVersion, mode, entries };
-    $('completion-title').textContent = mode === 'status' ? '多日任务打卡记录' : entries.some(entry => entry.multi) ? '记录本次学习片段' : mode === 'edit' ? '记录实际用时' : '完成任务，记下实际用时';
-    $('completion-description').textContent = entries.some(entry => entry.multi) ? '多日任务每次用时累加到当天；只有勾选“标记完成”才结束整项任务。' : mode === 'edit' ? '可修改已记录的实际用时。' : '填写本次实际用时后保存打卡。';
+    $('completion-title').textContent = mode === 'batch' ? `批量打卡 · ${tasks.length} 项任务` : mode === 'status' ? '多日任务打卡记录' : entries.some(entry => entry.multi) ? '记录本次学习片段' : mode === 'edit' ? '记录实际用时' : '完成任务，记下实际用时';
+    $('completion-description').textContent = mode === 'batch' ? '仅打卡今日清单中未打卡的任务，已有记录不会覆盖。多日任务需勾选“标记完成”才结束整项任务。' : entries.some(entry => entry.multi) ? '多日任务每次用时累加到当天；只有勾选“标记完成”才结束整项任务。' : mode === 'edit' ? '可修改已记录的实际用时。' : '填写本次实际用时后保存打卡。';
     $('completion-fields').innerHTML = entries.map(({ rows, multi, statusOnly }, index) => {
       const task = rows[0];
       const initial = completionInitial(rows, multi);
@@ -289,7 +293,7 @@
     draft.entries.forEach((entry, index) => {
       const task = state.assignments.find(item => item.task_id === entry.taskIds[0]);
       const model = new LearningTask(task);
-      if (!entry.statusOnly) model.recordCheckin(values.find(value => value.index === index).minutes);
+      if (!entry.statusOnly) model.recordCheckin(values.find(value => value.index === index).minutes, draft.mode === 'batch' ? entry.taskIds : null);
       if (entry.multi) {
         const finish = $('completion-fields').querySelector(`[data-completion-finish="${index}"]`).checked;
         if (finish !== model.completed) model.setCompleted(finish);
@@ -412,9 +416,9 @@
       state.assignments.filter((task) => ids.has(task.task_id)).forEach((task) => { task.task_mode = mode; });
     }
 
-    recordCheckin(minutes) {
+    recordCheckin(minutes, taskIds = null) {
       const index = currentIndex();
-      const rows = this.taskIds.map(id => index.byId.get(id)).filter(Boolean);
+      const rows = this.taskIds.filter(id => !taskIds || taskIds.includes(id)).map(id => index.byId.get(id)).filter(Boolean);
       const updates = rows.map(task => this.mode === 'multi-day' ? window.StudyModels.appendSegment(task, minutes) : { done: true, actual_minutes: minutes, ...(task.checkin_segments ? { checkin_segments: [minutes] } : {}) });
       rows.forEach((task, index) => Object.assign(task, updates[index]));
       if (this.mode !== 'multi-day') state.library_reopened_ids = state.library_reopened_ids.filter(id => !this.taskIds.includes(id));
@@ -527,7 +531,7 @@
     }
 
     title() {
-      const chapter = this.options.chapter ? chapterLine(this.task, 'card-eyebrow') : '';
+      const chapter = this.options.chapter ? chapterLine(this.task, 'card-eyebrow', this.options.fullContext) : '';
       return `<span class="card-titleblock">${chapter}<span class="card-title">${escape(this.presentation.title)}</span></span>`;
     }
 
@@ -811,9 +815,9 @@
     return `<span class="learning-tags">${labels.map(label => `<span>${escape(label)}</span>`).join('')}</span>`;
   }
 
-  function taskCardsMarkup(tasks, CardView = DailyTaskCardView, grouped = false, showGroupedNotes = false, exporting = false) {
+  function taskCardsMarkup(tasks, CardView = DailyTaskCardView, grouped = false, showGroupedNotes = false, exporting = false, fullContext = false) {
     const tag = CardView === DailyTaskCardView ? 'ul' : 'div';
-    return tasks.length ? `<${tag} class="task-list">${tasks.map(task => new CardView(task, { compact: true, chapter: !grouped, grouped, showGroupedNotes, exporting }).render()).join('')}</${tag}>` : '';
+    return tasks.length ? `<${tag} class="task-list">${tasks.map(task => new CardView(task, { compact: true, chapter: !grouped, grouped, showGroupedNotes, exporting, fullContext }).render()).join('')}</${tag}>` : '';
   }
 
   function chapterNotesMarkup(notes, key, { plan = false, closed = true } = {}) {
@@ -827,6 +831,17 @@
     if (notes.open) openedNotes.delete(notes.dataset.notesKey);
     else openedNotes.add(notes.dataset.notesKey);
     return true;
+  }
+
+  function batchCheckinEligible(task) {
+    return !task.done && (taskMode(task) !== 'multi-day' || !new LearningTask(task).completed);
+  }
+
+  function chapterCheckinButton(tasks, title, exporting, CardView) {
+    if (exporting || CardView !== DailyTaskCardView) return '';
+    const ids = tasks.filter(batchCheckinEligible).map(task => task.task_id);
+    if (!ids.length) return '';
+    return `<button type="button" class="chapter-checkin-button" data-action="checkin-group" data-task-ids="${escape(JSON.stringify(ids))}" aria-label="批量打卡：${escape(title)}，${ids.length}项任务" title="只打卡今日清单中未打卡的任务">${icon('check')}<span>打卡 ${ids.length}项</span></button>`;
   }
 
   class DailyChapterView {
@@ -856,10 +871,10 @@
         content = `<div class="daily-chapter-content">${choose}${notes}${[...groups].map(([name, tasks]) => {
           const sectionKey = studyPhaseKey(this.subjectKey, `${chapter.id || chapter.title}::${name || '未分小节'}`);
           const sectionOpen = exporting || expandedDailySections.has(sectionKey);
-          return `<details class="daily-subsection-group" data-daily-subsection-key="${escape(sectionKey)}" ${sectionOpen ? 'open' : ''}><summary class="daily-subsection-summary"><span class="chapter-title">${escape(name || '未分小章节')}</span>${learningTagsMarkup(subject, tasks)}${icon('chevron')}</summary>${sectionOpen ? taskCardsMarkup(tasks, CardView, true, true, exporting) : ''}</details>`;
+          return `<details class="daily-subsection-group" data-daily-subsection-key="${escape(sectionKey)}" ${sectionOpen ? 'open' : ''}><summary class="daily-subsection-summary"><span class="chapter-title">${escape(name || '未分小章节')}</span>${chapterCheckinButton(tasks, name || '未分小章节', exporting, CardView)}${learningTagsMarkup(subject, tasks)}${icon('chevron')}</summary>${sectionOpen ? taskCardsMarkup(tasks, CardView, true, true, exporting) : ''}</details>`;
         }).join('')}</div>`;
       }
-      return `<details class="daily-chapter-group" data-daily-chapter-key="${escape(key)}" ${open ? 'open' : ''}><summary class="daily-chapter-summary"><span class="chapter-title">${escape(chapter.title)}</span>${learningTagsMarkup(subject, chapter.tasks)}${icon('chevron')}</summary>${content}</details>`;
+      return `<details class="daily-chapter-group" data-daily-chapter-key="${escape(key)}" ${open ? 'open' : ''}><summary class="daily-chapter-summary"><span class="chapter-title">${escape(chapter.title)}</span>${chapterCheckinButton(chapter.tasks, chapter.title, exporting, CardView)}${learningTagsMarkup(subject, chapter.tasks)}${icon('chevron')}</summary>${content}</details>`;
     }
   }
 
@@ -881,6 +896,16 @@
     }
     const order = new Map(subject.chapters.map((chapter, index) => [chapter.id, index]));
     return `<div class="daily-chapters">${[...chapters.values()].sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity)).map(chapter => new DailyChapterView(model, chapter, CardView).render(exporting)).join('')}</div>`;
+  }
+
+  function dailySubjectTasksMarkup(subject, tasks, exporting = false) {
+    if (!tasks.length) return exporting ? '' : '<p class="subject-empty-state">今日尚未安排任务，点击学科名称添加。</p>';
+    const pending = tasks.filter(task => !task.done);
+    const completed = tasks.filter(task => task.done);
+    const key = studyPhaseKey(state.date, subject.id);
+    const open = exporting || expandedDailyCompleted.has(key);
+    return (pending.length ? dailyPhasesMarkup(subject, pending, exporting) : '') +
+      (completed.length ? LearningGroup.renderFold(key, completed.length, open ? taskCardsMarkup(completed, DailyTaskCardView, false, true, exporting, true) : '', open) : '');
   }
 
   function stageProgressMarkup(subject, progress) {
@@ -911,7 +936,7 @@
       const tasks = subjectAssignments(subject.id, assignments);
       const allDone = tasks.length && tasks.every(task => task.done);
       const open = exporting ? tasks.length > 0 : !history && expandedSubjects.has(subject.id);
-      const taskContent = open ? dailyPhasesMarkup(subject, tasks, exporting, history ? HistoryTaskCardView : DailyTaskCardView) : '';
+      const taskContent = open ? history ? dailyPhasesMarkup(subject, tasks, exporting, HistoryTaskCardView) : dailySubjectTasksMarkup(subject, tasks, exporting) : '';
       const summary = progressSummary(subject, tasks, subjectProgress(subject, stageProgress?.[subject.id]));
       const name = escape(subjectName(subject));
       const stage = history ? stageProgress?.[subject.id]?.phase ?? currentSubjectProperty(subject) : currentSubjectProperty(subject);
@@ -936,7 +961,7 @@
     const button = group.querySelector('.subject-toggle');
     const tasks = subjectAssignments(subjectId);
     const subject = catalogue().subjects.get(subjectId) || { id: subjectId, chapters: [] };
-    CardMotion.switchSubject(group, open, body => { body.innerHTML = dailyPhasesMarkup(subject, tasks); }, fitJournalWidth);
+    CardMotion.switchSubject(group, open, body => { body.innerHTML = dailySubjectTasksMarkup(subject, tasks); }, fitJournalWidth);
     button.setAttribute('aria-expanded', String(open));
     button.setAttribute('aria-label', `${open ? '收起' : '展开'}${subjectName(catalogue().subjects.get(subjectId) || subjectAssignments(subjectId)[0])}任务`);
   }
@@ -1134,6 +1159,7 @@
     const dialog = $(id);
     if (dialog.open) return;
     dialogOpeners.set(id, opener);
+    $('toast').hidden = true;
     dialog.showModal();
   }
 
@@ -1985,6 +2011,23 @@
 
   $('daily-tbody').addEventListener('click', (event) => {
     if (actionBusy || !state) return;
+    const batch = event.target.closest('button[data-action="checkin-group"]');
+    if (batch) {
+      event.preventDefault();
+      openCompletion(JSON.parse(batch.dataset.taskIds), 'batch');
+      return;
+    }
+    const completedSummary = event.target.closest('.completed-group > summary');
+    if (completedSummary) {
+      event.preventDefault();
+      const panel = completedSummary.parentElement;
+      const key = panel.dataset.completedGroup;
+      if (panel.open) expandedDailyCompleted.delete(key);
+      else expandedDailyCompleted.add(key);
+      renderDay();
+      [...$('daily-tbody').querySelectorAll('[data-completed-group]')].find(item => item.dataset.completedGroup === key)?.querySelector(':scope > summary').focus({ preventScroll: true });
+      return;
+    }
     const sectionSummary = event.target.closest('.daily-subsection-group > .daily-subsection-summary');
     if (sectionSummary) {
       event.preventDefault();
@@ -2041,6 +2084,7 @@
   });
 
   document.addEventListener('click', (event) => {
+    if (event.defaultPrevented) return;
     const summary = event.target.closest('summary');
     const details = summary?.parentElement;
     if (details?.matches('details.completed-group, details.card-notes') && CardMotion.toggleFold(details)) event.preventDefault();

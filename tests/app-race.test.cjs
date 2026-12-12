@@ -121,7 +121,7 @@ test('a delayed successful refresh cannot discard a task selected while it was l
   assert.equal(fixture.saveStatus(), 'saving', 'unsaved local work must not be labelled saved');
 });
 
-test('subject folds default closed, have no nested completed frame, and survive card refreshes', () => {
+test('subject folds default closed, avoid materializing cards, and survive card refreshes', () => {
   const fixture = createApp(undefined,{expanded:false});
   assert.match(fixture.table(), /class="subject-toggle"[^>]*data-action="toggle-subject"[^>]*data-subject="english"[^>]*aria-expanded="false"/);
   assert.doesNotMatch(fixture.table(), /subject-rule/);
