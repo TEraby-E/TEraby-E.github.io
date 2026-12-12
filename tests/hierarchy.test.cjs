@@ -36,7 +36,7 @@ function appFixture() {
       export:()=>subjectGroupsMarkup(state.assignments,{exporting:true}),
       tags:()=>learningTagsMarkup(library[0],state.assignments.slice(0,2)),
       plan:()=>renderPlanChapter({chapter:library[0].chapters[0],tasks:window.StudyStore.plan.entries(raw).slice(0,2)},{subject:library[0],locked:false,planned:new Set()}),
-      picker:()=>{subjectDraft={subject:library[0],selected:new Set(),chapterId:'chapter-a',query:'',phase:'',chapterFolds:new Map(),sectionFolds:new Map(),openNotes:new Set()};renderLibrary();},
+      picker:()=>{subjectDraft={subject:library[0],selected:new Set(),chapterId:'chapter-a',query:'',phase:'基础一轮',chapterFolds:new Map(),sectionFolds:new Map(),openNotes:new Set()};renderLibrary();},
       searchPlan:()=>{$('plan-search').value='概念';renderPlans();},
       history:()=>renderHistoryRecord({date:'2026-12-09',assignments:state.assignments})
     };
@@ -54,6 +54,19 @@ test('subject stages are editable properties, preserving every existing chapter 
   const custom = store.plan.updateSubject(changed,{id:'custom-subject-test',name:'测试学科',study_stage:'强化'});
   assert.equal(models.createSubject(custom.subjects.at(-1)).studyStage,'强化');
   for(const study_stage of [[],{},1,'x'.repeat(201)]) assert.throws(()=>store.plan.updateSubject(changed,{id:'ds',name:ds.name,study_stage}),/学科性质/);
+});
+
+test('custom subject properties remain visible even when tasks have no phase',()=>{
+  const context=vm.createContext({window:{StudyModels:models,StudyTime:time}});
+  vm.runInContext(prefix+`
+    library=[window.StudyModels.createSubject({id:'custom-subject-test',name:'测试学科',study_stage:'强化',chapters:[{id:'custom-chapter-test',title:'第一章',phase:'',tasks:[{id:'custom-task',title:'任务',estimated_minutes:10}]}]})];
+    state=normaliseState({date:'2026-12-12',revision:1,assignments:[]});
+    globalThis.label=subjectGroupsMarkup([]);
+    state.subject_phases['custom-subject-test']='';
+    globalThis.changedLabel=subjectGroupsMarkup([]);
+  })();`,context);
+  assert.match(context.label,/class="subject-property">强化/);
+  assert.doesNotMatch(context.changedLabel,/class="subject-property">强化/);
 });
 
 test('subject properties survive plan export and conservative merging',()=>{

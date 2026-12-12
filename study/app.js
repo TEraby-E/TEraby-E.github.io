@@ -723,7 +723,7 @@
         body.dataset.loaded = 'true';
       }
       body.hidden = !open;
-      if (summary) summary.hidden = open;
+      if (summary) summary.hidden = summary.dataset?.keepVisible === 'true' ? false : open;
       fitWidth?.();
       const incoming = open ? body : summary;
       if (reduced || !wrapper.animate || !incoming?.animate || !group.isConnected) return;
@@ -747,13 +747,28 @@
     return new LearningTask({ task_id: taskId }).completed;
   }
 
-  function subjectProgress(subject, historyProgress, phase = state.subject_phases[subject.id]) {
+  function currentSubjectStage(subject) {
+    const phases = subject.phases || window.StudyModels.createSubject(subject).phases;
+    const saved = state?.subject_phases?.[subject.id];
+    if (phases.includes(saved) || (saved === '' && subject.chapters.some(chapter => !chapter.phase))) return saved;
+    const property = subject.studyStage ?? subject.study_stage;
+    return phases.includes(property) ? property : phases[0] || '';
+  }
+
+  function currentSubjectProperty(subject) {
+    const phases = subject.phases || window.StudyModels.createSubject(subject).phases;
+    const saved = state?.subject_phases?.[subject.id];
+    if (saved !== undefined && (phases.includes(saved) || saved === '')) return currentSubjectStage(subject);
+    return subject.studyStage ?? subject.study_stage ?? currentSubjectStage(subject);
+  }
+
+  function subjectProgress(subject, historyProgress, phase = currentSubjectStage(subject)) {
     if (historyProgress) return historyProgress;
     const cache = currentIndex().subjectProgress;
     const key = `${subject.id}:${phase ?? '<auto>'}`;
     if (cache.has(key)) return cache.get(key);
     const model = subject instanceof window.StudyModels.StudySubject ? subject : window.StudyModels.createSubject(subject);
-    const progress = model.stageProgress({ phase, selectedIds: subjectAssignments(subject.id).map(task => task.task_id), isCompleted: task => new LearningTask(task).completed });
+    const progress = model.stageProgress({ phase, exactPhase: true, selectedIds: subjectAssignments(subject.id).map(task => task.task_id), isCompleted: task => new LearningTask(task).completed });
     cache.set(key, progress);
     return progress;
   }
@@ -779,10 +794,16 @@
     const minutes = knownTimes.reduce((sum, value) => sum + value, 0);
     const labels = [
       `任务时间：${knownTimes.length ? formattedTime(minutes) + (unknownTimes ? `（另 ${unknownTimes} 项未提供）` : '') : '未提供'}`,
-      `难度：${range(infos.map(info => /^[☆★]{1,5}$/.test(info.difficulty || '') ? info.difficulty.length : null), value => '☆'.repeat(value))}`,
-      `小题考频：${range(infos.map(info => info.exam_frequency.small))}`,
-      `大题考频：${range(infos.map(info => info.exam_frequency.large))}`,
     ];
+    const keepUnknownMetrics = ['ds', 'co', 'os', 'cn'].includes(model.id);
+    const metrics = [
+      ['难度', infos.map(info => /^[☆★]{1,5}$/.test(info.difficulty || '') ? info.difficulty.length : null), value => '☆'.repeat(value)],
+      ['小题考频', infos.map(info => info.exam_frequency.small)],
+      ['大题考频', infos.map(info => info.exam_frequency.large)],
+    ];
+    for (const [label, values, format] of metrics) {
+      if (keepUnknownMetrics || values.some(value => value != null)) labels.push(`${label}：${range(values, format)}`);
+    }
     if (tasks.some(task => task.done)) {
       const actual = actualSummary(tasks);
       labels.push(`实际用时：${actual.actualKnown ? formattedTime(actual.actualMinutes || 0) : '待补记'}${actual.actualUnknown && actual.actualKnown ? '（部分待补记）' : ''}`);
@@ -866,12 +887,12 @@
     const percent = progress.percent;
     const label = percent === null ? '暂无用时数据' : percent > 0 && percent < 0.1 ? '<0.1%' : `${Math.min(percent < 100 ? 99.9 : 100, Math.round(percent * 10) / 10)}%`;
     const bar = percent === null ? '' : `<div class="subject-stage-track" role="progressbar" aria-label="${escape(subjectName(subject))}阶段进度${progress.unknown ? '（按已知用时）' : ''}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" aria-valuetext="${escape(label)}"><span style="width:${percent}%"></span></div>`;
-    return `<div class="subject-stage-line"><span class="subject-phase">${escape(progress.phase || '全部阶段')}</span><strong class="subject-stage-value">${escape(label)}</strong></div>${bar}`;
+    return `<div class="subject-stage-line"><strong class="subject-stage-value">${escape(label)}</strong></div>${bar}`;
   }
 
-  function progressSummary(subject, tasks, progress, open) {
-    if (!tasks.length) return '';
-    return `<div class="subject-stage-summary" ${open ? 'hidden' : ''}>${stageProgressMarkup(subject, progress)}<span class="subject-daily-time">今日${escape(actualSummaryText(tasks))}</span></div>`;
+  function progressSummary(subject, tasks, progress) {
+    if (!tasks.length && !subject.chapters?.length && !subject.phases?.length) return '';
+    return `<div class="subject-stage-summary" data-keep-visible="true">${stageProgressMarkup(subject, progress)}${tasks.length ? `<span class="subject-daily-time">今日${escape(actualSummaryText(tasks))}</span>` : ''}</div>`;
   }
 
   function subjectsForAssignments(assignments) {
@@ -891,9 +912,9 @@
       const allDone = tasks.length && tasks.every(task => task.done);
       const open = exporting ? tasks.length > 0 : !history && expandedSubjects.has(subject.id);
       const taskContent = open ? dailyPhasesMarkup(subject, tasks, exporting, history ? HistoryTaskCardView : DailyTaskCardView) : '';
-      const summary = tasks.length ? progressSummary(subject, tasks, subjectProgress(subject, stageProgress?.[subject.id]), open && !exporting) : '';
+      const summary = progressSummary(subject, tasks, subjectProgress(subject, stageProgress?.[subject.id]));
       const name = escape(subjectName(subject));
-      const stage = subject.studyStage ?? subject.chapters[0]?.phase ?? '';
+      const stage = history ? stageProgress?.[subject.id]?.phase ?? currentSubjectProperty(subject) : currentSubjectProperty(subject);
       const title = `<strong class="subject-name" id="subject-name-${escape(subject.id)}">${name}</strong>${stage ? `<span class="subject-property">${escape(stage)}</span>` : ''}`;
       const heading = catalogue().subjects.has(subject.id)
         ? `<button type="button" class="subject-button" data-action="choose" aria-haspopup="dialog" aria-controls="library-dialog" data-subject="${escape(subject.id)}" aria-label="选择${name}的章节任务">${title}</button>`
@@ -1126,15 +1147,16 @@
     if (!subject) return;
     const available = new Set(subject.chapters.flatMap((chapter) => chapter.tasks.map((task) => task.id)));
     const selected = new Set(subjectAssignments(id).filter((assignment) => available.has(assignment.task_id)).map((assignment) => assignment.task_id));
-    const progressPhase = subject.resolvePhase(state.subject_phases[id] ?? subject.studyStage, task => libraryTaskCompleted(task.id), [...selected]);
+    const phases = [...subject.phases];
+    if (subject.chapters.some(chapter => !chapter.phase)) phases.push('');
+    const phase = currentSubjectStage(subject);
     subjectDraft = {
-      subject, selected, chapterId: requestedChapter || null, query: '', phase: '', progressPhase,
+      subject, selected, chapterId: requestedChapter || null, query: '', phase, progressPhase: phase,
       chapterFolds: new Map(), sectionFolds: new Map(), openNotes: new Set(),
     };
-    $('library-title').textContent = `${subjectName(subject)}${subject.studyStage ? ` · ${subject.studyStage}` : ''} · 选择学习任务`;
     $('library-search').value = '';
-    $('library-phase').innerHTML = '<option value="">全部任务来源</option>' + phaseOptions(subject);
-    $('library-phase').value = '';
+    $('library-phase').innerHTML = phases.length ? phases.map(value => `<option value="${escape(value)}">${escape(value || '未分阶段')}</option>`).join('') : '<option value="">未分阶段</option>';
+    $('library-phase').value = phase;
     renderLibrary();
     openDialog('library-dialog');
     $('library-search').focus({ preventScroll: true });
@@ -1148,11 +1170,19 @@
   }
 
   function filteredChapters() {
-    return subjectDraft.subject.chapters.filter((chapter) => (!subjectDraft.phase || chapter.phase === subjectDraft.phase) && (matchesSearch(chapter) || chapter.tasks.some((task) => matchesSearch(chapter, task))));
+    return subjectDraft.subject.chapters.filter((chapter) => (chapter.phase || '') === subjectDraft.phase && (matchesSearch(chapter) || chapter.tasks.some((task) => matchesSearch(chapter, task))));
+  }
+
+  function libraryGroupCompleted(tasks) {
+    return tasks.length > 0 && tasks.every(task => libraryTaskCompleted(task.id));
+  }
+
+  function pendingFirst(items, isCompleted) {
+    return items.map(item => ({item, completed: Boolean(isCompleted(item))})).sort((a, b) => Number(a.completed) - Number(b.completed)).map(entry => entry.item);
   }
 
   function visibleTasks(chapter) {
-    return chapter.tasks.filter((task) => matchesSearch(chapter, task));
+    return pendingFirst(chapter.tasks.filter((task) => matchesSearch(chapter, task)), task => libraryTaskCompleted(task.id));
   }
 
   function updateSelectionSummary() {
@@ -1176,10 +1206,11 @@
 
   function renderLibraryNavigation(chapters) {
     const { subject } = subjectDraft;
-    $('chapter-list').innerHTML = chapters.map(chapter => {
+    $('chapter-list').innerHTML = pendingFirst(chapters, chapter => libraryGroupCompleted(chapter.tasks)).map(chapter => {
+      const completed = libraryGroupCompleted(chapter.tasks);
       const open = subjectDraft.chapterFolds?.get(chapter.id) ?? false;
       const chosen = chapter.tasks.filter(task => subjectDraft.selected.has(task.id)).length;
-      return `<details class="library-chapter-panel" data-library-chapter-key="${escape(chapter.id)}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(chapter.title)}</span>${learningTagsMarkup(subject, chapter.tasks)}<span>${chapter.tasks.length} 项${chosen ? ` · 已选 ${chosen}` : ''}</span>${icon('chevron')}</summary>${open ? `<button type="button" class="chapter-button" data-chapter="${escape(chapter.id)}" aria-current="${chapter.id === subjectDraft.chapterId}"><span>查看本章小章节</span>${chosen ? `<span class="chapter-selected">${chosen}</span>` : ''}</button>` : ''}</details>`;
+      return `<details class="library-chapter-panel${completed ? ' is-finished' : ''}" data-library-chapter-key="${escape(chapter.id)}" data-finished="${completed}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(chapter.title)}</span>${learningTagsMarkup(subject, chapter.tasks)}<span>${chapter.tasks.length} 项${chosen ? ` · 已选 ${chosen}` : ''}${completed ? ' · 已完成' : ''}</span>${icon('chevron')}</summary>${open ? `<button type="button" class="chapter-button" data-chapter="${escape(chapter.id)}" aria-current="${chapter.id === subjectDraft.chapterId}"><span>查看本章小章节</span>${chosen ? `<span class="chapter-selected">${chosen}</span>` : ''}</button>` : ''}</details>`;
     }).join('') || '<div class="empty-state"><p>没有匹配的大章节</p></div>';
   }
 
@@ -1200,17 +1231,37 @@
       groups.get(name).push(task);
     }
     const notes = subjectDraft.subject.supportsLearningInfo ? '' : chapterNotesMarkup(subjectDraft.subject.chapterNotes(chapter), chapter.id, { closed: !subjectDraft.openNotes?.has(chapter.id) });
-    const sections = [...groups].filter(([, tasks]) => !subjectDraft.query || tasks.length).map(([name, tasks]) => {
+    const sectionGroups = [...groups].filter(([, tasks]) => !subjectDraft.query || tasks.length);
+    const sections = pendingFirst(sectionGroups, ([name]) => libraryGroupCompleted(chapter.tasks.filter(task => (subjectDraft.subject.learningInfo(task).section_name || '') === name))).map(([name, tasks]) => {
+      const completed = libraryGroupCompleted(chapter.tasks.filter(task => (subjectDraft.subject.learningInfo(task).section_name || '') === name));
       const key = studyPhaseKey(chapter.id, name);
       const open = subjectDraft.sectionFolds?.get(key) ?? false;
       const cards = open ? `<div class="library-tasks">${tasks.map(task => new LibraryTaskCardView(task, {compact:true,grouped:true,assignment:today.get(task.id),selected:subjectDraft.selected.has(task.id)}).render()).join('') || '<p class="plan-board-empty">暂无任务</p>'}</div>` : '';
-      return `<details class="library-section-panel" data-library-section-key="${escape(key)}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(name || '未分小章节')}</span>${learningTagsMarkup(subjectDraft.subject, tasks)}${icon('chevron')}</summary>${cards}</details>`;
+      return `<details class="library-section-panel${completed ? ' is-finished' : ''}" data-library-section-key="${escape(key)}" data-finished="${completed}" ${open ? 'open' : ''}><summary><span class="chapter-title">${escape(name || '未分小章节')}${completed ? ' · 已完成' : ''}</span>${learningTagsMarkup(subjectDraft.subject, tasks)}${icon('chevron')}</summary>${cards}</details>`;
     }).join('');
     CardMotion.update($('chapter-content'), `<div class="chapter-heading"><h3>${escape(chapter.title)}</h3>${pending.length ? `<button class="text-button" id="toggle-chapter" type="button">${allChosen ? '取消未完成全选' : '全选未完成'}</button>` : ''}</div>${notes}${sections}`);
   }
 
+  function changeLibraryStage(phase) {
+    if (!subjectDraft || !state || actionBusy) return;
+    const subject = subjectDraft.subject;
+    if (!subject.phases.includes(phase) && !(phase === '' && (!subject.phases.length || subject.chapters.some(chapter => !chapter.phase)))) return;
+    subjectDraft.phase = phase;
+    subjectDraft.progressPhase = phase;
+    subjectDraft.chapterId = null;
+    subjectDraft.chapterFolds.clear();
+    subjectDraft.sectionFolds.clear();
+    state.subject_phases[subject.id] = phase;
+    changed();
+    renderLibrary();
+    $('chapter-list').scrollTop = 0;
+    $('chapter-content').scrollTop = 0;
+  }
+
   function renderLibrary() {
     window.clearTimeout(searchTimer);
+    const stage = subjectDraft.phase || '未分阶段';
+    $('library-title').textContent = `${subjectName(subjectDraft.subject)} · ${stage} · 选择学习任务`;
     const chapters = filteredChapters();
     const chapter = chapters.find(item => item.id === subjectDraft.chapterId && subjectDraft.chapterFolds?.get(item.id));
     if (chapter) subjectDraft.chapterId = chapter.id;
@@ -1551,7 +1602,7 @@
       const empty = query ? '暂无匹配的小章节或任务' : '先新建大章节';
       return `<section class="plan-column" data-board-subject="${escape(subject.id)}" aria-labelledby="plan-column-${escape(subject.id)}">
         <div class="plan-column-heading">
-          <div class="plan-column-context"><h3 id="plan-column-${escape(subject.id)}">${escape(subject.name)}</h3>${subject.studyStage ? `<span class="subject-property">${escape(subject.studyStage)}</span>` : ''}<span>${taskCount} 项</span></div>
+          <div class="plan-column-context"><h3 id="plan-column-${escape(subject.id)}">${escape(subject.name)}</h3>${currentSubjectProperty(subject) ? `<span class="subject-property">${escape(currentSubjectProperty(subject))}</span>` : ''}<span>${taskCount} 项</span></div>
           <div class="plan-column-actions"><button type="button" class="text-button" data-board-action="edit-subject" ${disabled}>学科属性</button><button type="button" class="text-button" data-board-action="new-phase" ${disabled}>＋大章节</button></div>
         </div>
         <div class="plan-column-cards">${panels.map(panel => panel.html).join('') || `<p class="plan-board-empty">${empty}</p>`}</div>
@@ -2002,16 +2053,7 @@
     window.clearTimeout(searchTimer);
     searchTimer = window.setTimeout(() => { if (subjectDraft === draft && $('library-dialog').open) renderLibrary(); }, 90);
   });
-  $('library-phase').addEventListener('change', (event) => {
-    if (!subjectDraft || !state || actionBusy) return;
-    subjectDraft.phase = event.target.value;
-    subjectDraft.progressPhase = subjectDraft.phase;
-    state.subject_phases[subjectDraft.subject.id] = subjectDraft.phase;
-    changed();
-    renderLibrary();
-    $('chapter-list').scrollTop = 0;
-    $('chapter-content').scrollTop = 0;
-  });
+  $('library-phase').addEventListener('change', event => changeLibraryStage(event.target.value));
   $('chapter-list').addEventListener('click', (event) => {
     if (!subjectDraft || actionBusy) return;
     const summary = event.target.closest('.library-chapter-panel > summary');

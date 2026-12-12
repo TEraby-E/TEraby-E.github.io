@@ -1168,6 +1168,17 @@ details[open]>:is(.plan-phase-summary,.study-phase-summary)>.icon{transform:rota
 .library-modal .library-phase-chapters .chapter-button{min-width:0;margin:0}
 .library-phase-chapters .chapter-button>span:first-child{min-width:0;overflow-wrap:anywhere}
 /* Subject properties and the direct chapter → subsection hierarchy. */
+/* Completed picker entries remain selectable, after pending work. */
+.library-card.is-finished{border-color:#d0ceca;background:#eeedeb;box-shadow:none}
+.library-card.is-finished::before{background:#a6a29c}
+.library-card.is-finished :is(.card-title,.card-detail,.card-status,.learning-tags>span){color:#74716d}
+.library-card.is-finished .learning-tags>span{background:#e6e4e1;border-color:#d0ceca}
+:is(.library-chapter-panel,.library-section-panel).is-finished{background:#eeedeb;border-color:#d0ceca}
+:is(.library-chapter-panel,.library-section-panel).is-finished>summary{color:#74716d;background:#eeedeb}
+:is(.library-chapter-panel,.library-section-panel).is-finished>summary .learning-tags>span{color:#74716d;background:#e6e4e1;border-color:#d0ceca}
+.subject-stage-line{justify-content:flex-end}
+.library-stage-summary .subject-stage-line{justify-content:flex-end}
+.subject-stage-summary[data-keep-visible=true]{margin-bottom:10px}
 .subject-property{display:inline-flex;align-items:center;max-width:100%;margin-inline-start:5px;padding:2px 6px;border:1px solid var(--surface-border);border-radius:4px;background:var(--surface-selected);color:var(--surface-muted);font-size:11px;font-weight:400;line-height:1.5;white-space:normal;overflow-wrap:anywhere}
 .learning-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%;font-weight:400;text-align:left;white-space:normal}
 .learning-tags>span{display:inline-block;max-width:100%;padding:2px 5px;border:1px solid var(--surface-border);border-radius:4px;background:var(--surface-panel);color:var(--surface-muted);font-size:11px;line-height:1.55;overflow-wrap:anywhere}

@@ -103,11 +103,11 @@
       return this.chapters.find(chapter => chapter.tasks.some(task => !isCompleted(task)))?.phase || phases[0] || '';
     }
 
-    stageProgress({ phase, isCompleted = () => false, selectedIds = [] } = {}) {
+    stageProgress({ phase, isCompleted = () => false, selectedIds = [], exactPhase = false } = {}) {
       phase = this.resolvePhase(phase, isCompleted, selectedIds);
       const groups = new Map();
       for (const chapter of this.chapters) {
-        if (phase && chapter.phase !== phase) continue;
+        if (exactPhase ? (chapter.phase || '') !== phase : phase && chapter.phase !== phase) continue;
         for (const task of chapter.tasks) {
           const key = task.estimate_group || task.id;
           const group = groups.get(key) || { minutes: null, completed: false };

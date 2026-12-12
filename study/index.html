@@ -6,18 +6,18 @@
   <meta name="theme-color" content="#18485d">
   <meta name="description" content="安排章节任务，记录每天的学习进展。">
   <title>学习手账 · 每日任务</title>
-  <link rel="stylesheet" href="./styles.css?v=20261210-subject-chapter-hierarchy">
-  <link rel="stylesheet" href="./cards.css?v=20261210-subject-chapter-hierarchy">
-  <link rel="icon" type="image/svg+xml" href="./assets/terabyte-flow.svg?v=20261210-subject-chapter-hierarchy">
+  <link rel="stylesheet" href="./styles.css?v=20261212-stage-picker-progress">
+  <link rel="stylesheet" href="./cards.css?v=20261212-stage-picker-progress">
+  <link rel="icon" type="image/svg+xml" href="./assets/terabyte-flow.svg?v=20261212-stage-picker-progress">
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="apple-touch-icon" href="./assets/terabyte-touch-icon.png">
-  <script src="./learning-model.js?v=20261210-subject-chapter-hierarchy" defer></script>
-  <script src="./study-time.js?v=20261210-subject-chapter-hierarchy" defer></script>
-  <script src="./storage.js?v=20261210-subject-chapter-hierarchy" defer></script>
-  <script src="./export-image.js?v=20261210-subject-chapter-hierarchy" defer></script>
-  <script src="./cloud-config.js?v=20261210-subject-chapter-hierarchy" defer></script>
-  <script src="./cloud.js?v=20261210-subject-chapter-hierarchy" defer></script>
-  <script src="./app.js?v=20261210-subject-chapter-hierarchy" defer></script>
+  <script src="./learning-model.js?v=20261212-stage-picker-progress" defer></script>
+  <script src="./study-time.js?v=20261212-stage-picker-progress" defer></script>
+  <script src="./storage.js?v=20261212-stage-picker-progress" defer></script>
+  <script src="./export-image.js?v=20261212-stage-picker-progress" defer></script>
+  <script src="./cloud-config.js?v=20261212-stage-picker-progress" defer></script>
+  <script src="./cloud.js?v=20261212-stage-picker-progress" defer></script>
+  <script src="./app.js?v=20261212-stage-picker-progress" defer></script>
 </head>
 <body>
   <svg class="icon-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -94,7 +94,7 @@
 
   <dialog class="modal library-modal" id="library-dialog" aria-labelledby="library-title">
     <div class="modal-heading"><h2 id="library-title">选择学习任务</h2><button type="button" class="icon-button close-button" data-close="library-dialog" aria-label="关闭任务库"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
-    <div class="library-search-wrap"><label class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="library-search" type="search" autocomplete="off" placeholder="搜索章节或任务" aria-label="搜索当前科目的章节或任务"></label><label class="phase-filter"><select id="library-phase" aria-label="按原学习阶段筛选任务来源"><option value="">全部任务来源</option></select></label></div>
+    <div class="library-search-wrap"><label class="search-field"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="library-search" type="search" autocomplete="off" placeholder="搜索章节或任务" aria-label="搜索当前科目的章节或任务"></label><label class="phase-filter"><select id="library-phase" aria-label="选择当前学科学习阶段"><option value="">未分阶段</option></select></label></div>
     <section class="library-stage-summary" id="library-stage-summary" aria-label="当前学科阶段进度" aria-live="polite"></section>
     <div class="library-layout"><nav class="chapter-list" id="chapter-list" aria-label="选择章节"></nav><section class="chapter-content" id="chapter-content" aria-live="polite"></section></div>
     <div class="modal-footer"><span class="selection-summary" id="selection-summary">已选 0 项</span><div class="modal-footer-buttons"><button type="button" class="button button-primary" id="apply-library">加入今日清单</button></div></div>
@@ -150,7 +150,7 @@
     </div>
     <p id="plan-message" class="journal-form-message plan-feedback" role="alert"></p>
     <div class="modal-footer">
-      <div class="plan-downloads"><a class="text-button" id="download-default-plan" href="./plans/default-plan.json?v=20261210-subject-chapter-hierarchy" download="八科学习计划.json">默认计划</a><a class="text-button" href="./plans/wangdao-reinforcement.json?v=20261210-subject-chapter-hierarchy" download="王道强化增补计划.json">强化增补</a><button type="button" class="text-button" id="download-plan-template">导出计划模板</button><button type="button" class="button button-secondary" id="download-plan">导出完整手账</button></div>
+      <div class="plan-downloads"><a class="text-button" id="download-default-plan" href="./plans/default-plan.json?v=20261212-stage-picker-progress" download="八科学习计划.json">默认计划</a><a class="text-button" href="./plans/wangdao-reinforcement.json?v=20261212-stage-picker-progress" download="王道强化增补计划.json">强化增补</a><button type="button" class="text-button" id="download-plan-template">导出计划模板</button><button type="button" class="button button-secondary" id="download-plan">导出完整手账</button></div>
       <div class="plan-import"><label><span class="visually-hidden">计划模板导入方式</span><select id="plan-import-mode"><option value="merge">合并计划模板</option><option value="replace">替换计划模板</option></select></label><button type="button" class="button button-secondary" id="upload-plan">导入 JSON</button><input type="file" id="plan-file" accept=".json,application/json" hidden></div>
     </div>
   </dialog>

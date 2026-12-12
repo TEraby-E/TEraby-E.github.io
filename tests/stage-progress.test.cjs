@@ -78,7 +78,7 @@ test('archived stage progress survives backups and merges and ignores later comp
   assert.throws(()=>store.validateBackup(corrupt,index),/阶段进度/);
 });
 
-test('daily and exported subject layouts omit the completed frame and hide summaries for empty subjects', () => {
+test('daily progress stays visible with expanded subjects and exports do not repeat stage names', () => {
   const source = fs.readFileSync(path.join(__dirname,'../study/app.js'),'utf8');
   const prefix = source.slice(0,source.indexOf("\n  $('daily-tbody').addEventListener"));
   const record = save(store.initialRecord('2026-10-31'),[{task_id:'short',done:true,actual_minutes:7}],{subject_phases:{ds:'一轮'}});
@@ -99,12 +99,14 @@ test('daily and exported subject layouts omit the completed frame and hide summa
   assert(context.main.match(/id="subject-body-ds"[^>]* hidden/));
   assert(context.main.includes('subject-stage-value">5%</strong>'));
   assert.equal((context.main.match(/class="subject-stage-summary"/g)||[]).length,1);
-  assert(context.opened.includes('class="subject-stage-summary" hidden'));
+  assert(context.opened.includes('class="subject-stage-summary" data-keep-visible="true"'));
+  assert(!/<div class="subject-stage-summary"[^>]*\bhidden\b/.test(context.opened));
   assert(!context.opened.match(/id="subject-body-ds"[^>]* hidden/));
   assert(!context.planOnly.includes('class="daily-phase-panel"'));
   assert(!context.planOnly.includes('data-study-phase="二轮"'));
   assert(!context.planOnly.includes('data-card-key'));
-  assert(context.image.includes('旧阶段'));
+  assert(!context.image.includes('class="subject-phase"'));
+  assert.equal((context.image.match(/旧阶段/g)||[]).length,1,'the historical stage is only the subject property');
   assert(context.image.includes('subject-stage-value">25%</strong>'));
   assert(!context.image.includes('completed-group'));
   assert(context.image.includes('data-card-key="history:short"'));
@@ -142,6 +144,6 @@ test('task picker shows shared stage progress without daily tasks and keeps phas
   assert(context.initial.includes('subject-stage-value">5%</strong>'));
   assert.equal(context.initial,context.filtered);
   assert(context.next.includes('subject-stage-value">0%</strong>'));
-  assert(context.all.includes('subject-stage-value">2%</strong>'));
+  assert(context.all.includes('subject-stage-value">暂无用时数据</strong>'));
   assert.equal(context.main,context.initial);
 });
